@@ -43,6 +43,7 @@ dependencies:
   uuid: ^4.6.0
   google_fonts: ^9.0.0
   intl: ^0.20.3
+  supabase_flutter: ^2.18.4
 
 dev_dependencies:
   flutter_test:
