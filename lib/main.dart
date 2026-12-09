@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'account_gate.dart';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -54,12 +56,18 @@ Map<String, dynamic> newSong() => {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
-  runApp(CueMap(prefs));
+  await Supabase.initialize(
+    url: const String.fromEnvironment('SUPABASE_URL', defaultValue: 'https://cxpeyahdupwucgepgqvs.supabase.co'),
+    anonKey: const String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY', defaultValue: 'sb_publishable_IPS3eMb7e6JKlyuk9YkaKA_rGSgJfFG'),
+  );
+  runApp(AccountGate(workspace: (id, back) => CueMap(prefs, userId: id, onBack: back)));
 }
 
 class CueMap extends StatefulWidget {
   final SharedPreferences prefs;
-  const CueMap(this.prefs, {super.key});
+  final String userId;
+  final VoidCallback? onBack;
+  const CueMap(this.prefs, {super.key, this.userId = "local", this.onBack});
   @override
   State<CueMap> createState() => _CueMapState();
 }
@@ -78,21 +86,21 @@ class _CueMapState extends State<CueMap> {
   @override
   void initState() {
     super.initState();
-    songs = jsonDecode(widget.prefs.getString('songs') ?? '[]');
-    sets = jsonDecode(widget.prefs.getString('sets') ?? '[]');
+    songs = jsonDecode(widget.prefs.getString('${widget.userId}:songs') ?? '[]');
+    sets = jsonDecode(widget.prefs.getString('${widget.userId}:sets') ?? '[]');
     abbreviations = Map<String, String>.from(
       jsonDecode(
-        widget.prefs.getString('abbreviations') ?? jsonEncode(defaults),
+        widget.prefs.getString('${widget.userId}:abbreviations') ?? jsonEncode(defaults),
       ),
     );
-    theme = widget.prefs.getString('theme') ?? 'System';
+    theme = widget.prefs.getString('${widget.userId}:theme') ?? 'System';
   }
 
   void save() {
-    widget.prefs.setString('songs', jsonEncode(songs));
-    widget.prefs.setString('sets', jsonEncode(sets));
-    widget.prefs.setString('abbreviations', jsonEncode(abbreviations));
-    widget.prefs.setString('theme', theme);
+    widget.prefs.setString('${widget.userId}:songs', jsonEncode(songs));
+    widget.prefs.setString('${widget.userId}:sets', jsonEncode(sets));
+    widget.prefs.setString('${widget.userId}:abbreviations', jsonEncode(abbreviations));
+    widget.prefs.setString('${widget.userId}:theme', theme);
   }
 
   void change(VoidCallback f) {
@@ -857,7 +865,7 @@ class _CueMapState extends State<CueMap> {
           : ThemeMode.system,
       home: Builder(
         builder: (ctx) => Scaffold(
-          appBar: AppBar(title: Text('CueMap • ${names[page]}')),
+          appBar: AppBar(title: Text('CueMap • ${names[page]}'), actions: [if(widget.onBack != null) TextButton(onPressed: widget.onBack, child: const Text('Teams'))]),
           drawer: Drawer(
             child: ListView(
               children: [
