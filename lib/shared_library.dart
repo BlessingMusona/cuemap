@@ -22,6 +22,8 @@ class _SharedLibraryState extends State<SharedLibrary> {
   final db = Supabase.instance.client;
   late Future<List<Map<String, dynamic>>> rows;
   String search = '';
+  bool grid = false;
+  bool reverse = false;
   Future<List<Map<String, dynamic>>> load() async => await db
       .from('roadmaps')
       .select('id,data,revision')
@@ -138,15 +140,21 @@ class _SharedLibraryState extends State<SharedLibrary> {
               return const Center(child: CircularProgressIndicator());
             final items = s.data!.where((r) {
               final d = song(r);
-              return '${d['title']} ${d['artist']}'.toLowerCase().contains(
-                search.toLowerCase(),
-              );
+              return '${d['title']} ${d['artist']} ${d['key']}'
+                  .toLowerCase()
+                  .contains(search.toLowerCase());
             }).toList();
             items.sort(
               (a, b) => '${song(a)['title']}'.toLowerCase().compareTo(
                 '${song(b)['title']}'.toLowerCase(),
               ),
             );
+            if (reverse) {
+              final ordered = items.reversed.toList();
+              items
+                ..clear()
+                ..addAll(ordered);
+            }
             return ListView(
               padding: const EdgeInsets.all(24),
               children: [
@@ -155,18 +163,34 @@ class _SharedLibraryState extends State<SharedLibrary> {
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 12),
-                if (widget.editable)
-                  FilledButton.icon(
-                    onPressed: () => open(),
-                    icon: const Icon(Icons.add),
-                    label: const Text('Add song'),
-                  ),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    if (widget.editable)
+                      FilledButton.icon(
+                        onPressed: () => open(),
+                        icon: const Icon(Icons.add),
+                        label: const Text('New song'),
+                      ),
+                    OutlinedButton.icon(
+                      onPressed: () => setState(() => grid = !grid),
+                      icon: Icon(grid ? Icons.view_list : Icons.grid_view),
+                      label: Text(grid ? 'List' : 'Grid'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => setState(() => reverse = !reverse),
+                      icon: const Icon(Icons.sort_by_alpha),
+                      label: Text(reverse ? 'Z–A' : 'A–Z'),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 12),
                 TextField(
                   onChanged: (v) => setState(() => search = v),
                   decoration: const InputDecoration(
                     prefixIcon: Icon(Icons.search),
-                    labelText: 'Search songs',
+                    labelText: 'Search title, artist or key',
                   ),
                 ),
                 if (items.isEmpty)
@@ -174,24 +198,78 @@ class _SharedLibraryState extends State<SharedLibrary> {
                     padding: EdgeInsets.all(24),
                     child: Text('No matching songs.'),
                   ),
-                for (final r in items)
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.music_note),
-                      title: Text('${song(r)['title']}'),
-                      subtitle: Text(
-                        '${song(r)['artist']} • ${song(r)['key']} • ${song(r)['tempo']} BPM • Rev ${r['revision']}',
-                      ),
-                      onTap: () => open(r),
-                      trailing: widget.editable
-                          ? IconButton(
-                              onPressed: () => open(r, true),
-                              icon: const Icon(Icons.copy),
-                              tooltip: 'Duplicate song',
-                            )
-                          : const Icon(Icons.chevron_right),
+                if (grid)
+                  LayoutBuilder(
+                    builder: (context, box) => Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        for (final r in items)
+                          SizedBox(
+                            width: box.maxWidth >= 560
+                                ? (box.maxWidth - 12) / 2
+                                : box.maxWidth,
+                            child: Card(
+                              child: InkWell(
+                                onTap: () => open(r),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          CircleAvatar(
+                                            child: Text('${song(r)['key']}'),
+                                          ),
+                                          const Spacer(),
+                                          if (widget.editable)
+                                            IconButton(
+                                              onPressed: () => open(r, true),
+                                              icon: const Icon(Icons.copy),
+                                              tooltip: 'Duplicate song',
+                                            ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        '${song(r)['title']}',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .titleLarge,
+                                      ),
+                                      Text('${song(r)['artist']}'),
+                                      const SizedBox(height: 8),
+                                      Text('${song(r)['tempo']} BPM'),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
+                if (!grid)
+                  for (final r in items)
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.music_note),
+                        title: Text('${song(r)['title']}'),
+                        subtitle: Text(
+                          '${song(r)['artist']} • ${song(r)['key']} • ${song(r)['tempo']} BPM • Rev ${r['revision']}',
+                        ),
+                        onTap: () => open(r),
+                        trailing: widget.editable
+                            ? IconButton(
+                                onPressed: () => open(r, true),
+                                icon: const Icon(Icons.copy),
+                                tooltip: 'Duplicate song',
+                              )
+                            : const Icon(Icons.chevron_right),
+                      ),
+                    ),
               ],
             );
           },

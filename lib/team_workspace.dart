@@ -5,6 +5,20 @@ import 'setlists.dart';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+const _roleIcons = <String, IconData>{
+  'Worship leader': Icons.mic,
+  'Music director': Icons.queue_music,
+  'Piano': Icons.piano,
+  'Keys': Icons.piano,
+  'Violin': Icons.music_note,
+  'Acoustic guitar': Icons.music_note,
+  'Electric guitar': Icons.electric_bolt,
+  'Bass': Icons.music_note,
+  'Drums': Icons.album,
+  'Vocals': Icons.mic_none,
+  'Production': Icons.tune,
+};
+
 class TeamWorkspace extends StatefulWidget {
   final Map<String, dynamic> team;
   const TeamWorkspace({super.key, required this.team});
@@ -39,7 +53,17 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
         members.any(
           (m) => m['user_id'] == me['id'] && m['permission'] == 'editor',
         );
-    return {'members': members, 'admin': admin, 'editable': editable};
+    final services = await db
+        .from('setlists')
+        .select()
+        .eq('team_id', teamId)
+        .order('service_date', ascending: true);
+    return {
+      'members': members,
+      'admin': admin,
+      'editable': editable,
+      'services': services,
+    };
   }
 
   @override
@@ -55,88 +79,275 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
       });
   }
 
-  Future<void> edit([Map<String, dynamic>? member]) async {
+  Future<void> edit([Map<String, dynamic>? member, bool canEdit = true]) async {
     final profile = member?['profiles'] as Map<String, dynamic>?;
     String username = profile?['username'] as String? ?? '';
     String permission = member?['permission'] as String? ?? 'viewer';
     final roles = <String>{
       ...((member?['instruments'] as List?) ?? []).map((v) => v.toString()),
     };
-    final founder = member?['user_id'] == widget.team['creator'];
+    final founder =
+        member != null && member['user_id'] == widget.team['creator'];
     final owner = profile?['is_owner'] == true;
+    if (founder || owner) permission = 'admin';
+    int tab = member == null ? 1 : 0;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, change) => AlertDialog(
-          title: Text(member == null ? 'Add team member' : 'Edit team member'),
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 24,
+          ),
+          title: Row(
+            children: [
+              CircleAvatar(
+                radius: 24,
+                child: Icon(
+                  member == null ? Icons.person_add_alt : Icons.person_outline,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      member == null
+                          ? 'Invite a member'
+                          : '${profile?['display_name'] ?? username}',
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
+                    Text(
+                      member == null ? 'Set up team access' : '@$username',
+                      style: Theme.of(ctx).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
           content: SizedBox(
-            width: 440,
+            width: 520,
             child: SingleChildScrollView(
               child: Column(
-                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  TextFormField(
-                    initialValue: username,
-                    readOnly: member != null,
-                    onChanged: (v) => username = v,
-                    decoration: const InputDecoration(labelText: 'Username'),
-                  ),
-                  const SizedBox(height: 16),
-                  DropdownButtonFormField<String>(
-                    value: permission,
-                    items: [
-                      for (final p in ['admin', 'editor', 'viewer'])
-                        DropdownMenuItem(value: p, child: Text(p)),
+                  SegmentedButton<int>(
+                    segments: const [
+                      ButtonSegment(value: 0, label: Text('Overview')),
+                      ButtonSegment(value: 1, label: Text('Access')),
+                      ButtonSegment(value: 2, label: Text('Instruments')),
                     ],
-                    onChanged: founder || owner
-                        ? null
-                        : (v) => change(() => permission = v!),
-                    decoration: const InputDecoration(labelText: 'Permission'),
+                    selected: {tab},
+                    onSelectionChanged: (v) => change(() {
+                      tab = v.first;
+                    }),
                   ),
-                  const SizedBox(height: 16),
-                  const Text('Instrument roles'),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      for (final role in {
-                        ...roles,
-                        'Worship leader',
-                        'Vocals',
-                        'Keys',
-                        'Drums',
-                        'Bass',
+                  const SizedBox(height: 20),
+                  if (tab == 0) ...[
+                    Text(
+                      'Team profile',
+                      style: Theme.of(ctx).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Access: ${owner
+                          ? 'Owner'
+                          : founder
+                          ? 'ADMIN'
+                          : permission}',
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      roles.isEmpty
+                          ? 'No instruments assigned'
+                          : roles.join(' • '),
+                    ),
+                  ],
+                  if (tab == 1) ...[
+                    if (member == null)
+                      TextFormField(
+                        initialValue: username,
+                        onChanged: (v) => change(() {
+                          username = v;
+                        }),
+                        decoration: const InputDecoration(
+                          labelText: 'Username',
+                          prefixIcon: Icon(Icons.alternate_email),
+                        ),
+                      ),
+                    const SizedBox(height: 16),
+                    Text(
+                      'Team access',
+                      style: Theme.of(ctx).textTheme.titleMedium,
+                    ),
+                    const Text('Choose what this person can manage.'),
+                    const SizedBox(height: 10),
+                    for (final entry in const [
+                      (
+                        'admin',
+                        'Administrator',
+                        'Manage people, songs and services',
+                        Icons.admin_panel_settings_outlined,
+                      ),
+                      (
+                        'editor',
+                        'Editor',
+                        'Edit songs and services',
+                        Icons.edit_note,
+                      ),
+                      (
+                        'viewer',
+                        'Viewer',
+                        'View arrangements and add personal notes',
+                        Icons.visibility_outlined,
+                      ),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Material(
+                          color: permission == entry.$1
+                              ? Theme.of(ctx).colorScheme.primaryContainer
+                              : Theme.of(ctx).colorScheme.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(12),
+                          child: ListTile(
+                            leading: Icon(entry.$4),
+                            title: Text(entry.$2),
+                            subtitle: Text(entry.$3),
+                            trailing: Icon(
+                              permission == entry.$1
+                                  ? Icons.check_circle
+                                  : Icons.radio_button_unchecked,
+                            ),
+                            onTap: !canEdit || founder || owner
+                                ? null
+                                : () => change(() {
+                                    permission = entry.$1;
+                                  }),
+                          ),
+                        ),
+                      ),
+                    if (founder || owner)
+                      const Text('Administrator access is protected.'),
+                  ],
+                  if (tab == 2) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Instrument roles',
+                      style: Theme.of(ctx).textTheme.titleMedium,
+                    ),
+                    Text('${roles.length} selected • Choose all that apply'),
+                    const SizedBox(height: 10),
+                    for (final group in <String, List<String>>{
+                      'Leadership': ['Worship leader', 'Music director'],
+                      'Keys & strings': ['Piano', 'Keys', 'Violin'],
+                      'Band': [
                         'Acoustic guitar',
                         'Electric guitar',
-                        'Music director',
-                        'Production',
-                      })
-                        FilterChip(
-                          label: Text(role),
-                          selected: roles.contains(role),
-                          onSelected: (v) => change(() {
-                            if (v) {
-                              roles.add(role);
-                            } else {
-                              roles.remove(role);
-                            }
-                          }),
+                        'Bass',
+                        'Drums',
+                      ],
+                      'Voice & production': ['Vocals', 'Production'],
+                      if (roles.any((r) => !_roleIcons.containsKey(r)))
+                        'Other': roles
+                            .where((r) => !_roleIcons.containsKey(r))
+                            .toList(),
+                    }.entries) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12, bottom: 6),
+                        child: Text(
+                          group.key,
+                          style: Theme.of(ctx).textTheme.labelLarge,
                         ),
+                      ),
+                      LayoutBuilder(
+                        builder: (context, box) => Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final role in group.value)
+                              SizedBox(
+                                width: box.maxWidth >= 300
+                                    ? (box.maxWidth - 8) / 2
+                                    : box.maxWidth,
+                                child: Material(
+                                  color: roles.contains(role)
+                                      ? Theme.of(ctx)
+                                            .colorScheme
+                                            .primaryContainer
+                                      : Theme.of(ctx)
+                                            .colorScheme
+                                            .surfaceContainerLow,
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(10),
+                                    onTap: !canEdit
+                                        ? null
+                                        : () => change(() {
+                                            if (!roles.add(role))
+                                              roles.remove(role);
+                                          }),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(10),
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            _roleIcons[role] ??
+                                                Icons.music_note,
+                                            size: 20,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(child: Text(role)),
+                                          Icon(
+                                            roles.contains(role)
+                                                ? Icons.check_circle
+                                                : Icons.add_circle_outline,
+                                            size: 18,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
                     ],
-                  ),
+                  ],
                 ],
               ),
             ),
           ),
           actions: [
+            if (canEdit &&
+                member != null &&
+                !founder &&
+                !owner &&
+                member['user_id'] != db.auth.currentUser?.id)
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(ctx, false);
+                  remove(member);
+                },
+                child: Text(
+                  'Remove member',
+                  style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                ),
+              ),
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel'),
+              child: Text(canEdit ? 'Cancel' : 'Close'),
             ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Save'),
-            ),
+            if (canEdit)
+              FilledButton(
+                onPressed: username.trim().isEmpty
+                    ? null
+                    : () => Navigator.pop(ctx, true),
+                child: const Text('Save changes'),
+              ),
           ],
         ),
       ),
@@ -163,10 +374,57 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
     }
   }
 
+  bool people = false;
+  String search = '';
+  Future<void> openPage(Widget page) async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
+    refresh();
+  }
+
+  Future<void> remove(Map<String, dynamic> m) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove member?'),
+        content: const Text('This person will lose team access.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() {
+      busy = true;
+    });
+    try {
+      await db.rpc(
+        'remove_team_member',
+        params: {'t': teamId, 'target': m['user_id']},
+      );
+      refresh();
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$e')));
+    } finally {
+      if (mounted)
+        setState(() {
+          busy = false;
+        });
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: Text('${widget.team['name']}'),
+      title: Text(people ? 'People' : '${widget.team['name']}'),
       actions: [
         IconButton(onPressed: refresh, icon: const Icon(Icons.refresh)),
       ],
@@ -178,7 +436,15 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
         if (!s.hasData) return const Center(child: CircularProgressIndicator());
         final d = s.data!;
         final admin = d['admin'] == true;
+        final editable = d['editable'] == true;
         final members = d['members'] as List;
+        final now = DateTime.now();
+        final today = DateTime(now.year, now.month, now.day);
+        final upcoming = (d['services'] as List).where((r) {
+          final date = DateTime.tryParse('${r['service_date']}');
+          return date != null && !date.isBefore(today);
+        }).toList();
+        final colors = Theme.of(context).colorScheme;
         return Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1000),
@@ -186,63 +452,134 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
               padding: const EdgeInsets.all(24),
               children: [
                 Text(
-                  'Team workspace',
+                  people ? 'Team members' : 'Services',
                   style: Theme.of(context).textTheme.headlineMedium,
                 ),
-                const Text(
-                  'Manage your worship team and instrument assignments.',
+                Text(
+                  people
+                      ? 'Manage access and instrument assignments.'
+                      : 'Prepare for your next worship gathering.',
                 ),
-                const SizedBox(height: 24),
-                FilledButton.icon(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => SharedLibrary(
-                        teamId: teamId,
-                        editable: d['editable'] == true,
-                      ),
+                const SizedBox(height: 20),
+                if (people) ...[
+                  TextField(
+                    onChanged: (v) => setState(() {
+                      search = v;
+                    }),
+                    decoration: const InputDecoration(
+                      prefixIcon: Icon(Icons.search),
+                      labelText: 'Find a member',
                     ),
                   ),
-                  icon: const Icon(Icons.library_music),
-                  label: const Text('Team song library'),
-                ),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => TeamSetlists(
-                        teamId: teamId,
-                        editable: d['editable'] == true,
-                      ),
-                    ),
-                  ),
-                  icon: const Icon(Icons.queue_music),
-                  label: const Text('Team setlists'),
-                ),
-                const SizedBox(height: 24),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Members (${members.length})',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                    ),
-                    if (admin)
-                      FilledButton.icon(
+                  const SizedBox(height: 12),
+                  if (admin)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: FilledButton.icon(
                         onPressed: busy ? null : () => edit(),
                         icon: const Icon(Icons.person_add),
                         label: const Text('Add member'),
                       ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                for (final raw in members)
-                  _memberCard(Map<String, dynamic>.from(raw as Map), admin),
+                    ),
+                  for (final raw in members)
+                    if ('${raw['profiles']} ${raw['instruments']} ${raw['permission']}'
+                        .toLowerCase()
+                        .contains(search.toLowerCase()))
+                      _memberCard(Map<String, dynamic>.from(raw as Map), admin),
+                ] else ...[
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: () => openPage(
+                          TeamSetlists(teamId: teamId, editable: editable),
+                        ),
+                        icon: const Icon(Icons.calendar_month),
+                        label: Text(
+                          editable ? 'Manage services' : 'All services',
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => openPage(
+                          SharedLibrary(teamId: teamId, editable: editable),
+                        ),
+                        icon: const Icon(Icons.library_music),
+                        label: const Text('Songs'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => setState(() {
+                          people = true;
+                        }),
+                        icon: const Icon(Icons.groups),
+                        label: const Text('People'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 28),
+                  Text(
+                    'Upcoming services',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  if (upcoming.isEmpty)
+                    const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(28),
+                        child: Text(
+                          'No upcoming services. Open services to plan your next gathering.',
+                        ),
+                      ),
+                    ),
+                  for (final r in upcoming)
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: ListTile(
+                          leading: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: colors.primaryContainer,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Icon(Icons.event),
+                          ),
+                          title: Text(
+                            '${r['name']}',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          subtitle: Text(
+                            "${r['service_date']}  •  ${(r['song_ids'] as List).length} songs",
+                          ),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () async {
+                            await openTeamService(
+                              context,
+                              teamId,
+                              r['id'].toString(),
+                              editable,
+                            );
+                            refresh();
+                          },
+                        ),
+                      ),
+                    ),
+                ],
               ],
             ),
           ),
         );
       },
+    ),
+    bottomNavigationBar: NavigationBar(
+      selectedIndex: people ? 1 : 0,
+      onDestinationSelected: (i) => setState(() {
+        people = i == 1;
+      }),
+      destinations: const [
+        NavigationDestination(icon: Icon(Icons.event), label: 'Services'),
+        NavigationDestination(icon: Icon(Icons.groups), label: 'People'),
+      ],
     ),
   );
   Widget _memberCard(Map<String, dynamic> m, bool admin) {
@@ -255,23 +592,46 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
         ? 'ADMIN'
         : '${m['permission']}';
     final roles = (m['instruments'] as List? ?? []).join(' • ');
+    final colors = Theme.of(context).colorScheme;
+    final name = '${p['display_name'] ?? 'Member'}';
     return Card(
+      margin: const EdgeInsets.only(top: 10),
       child: ListTile(
-        leading: Icon(
-          owner ? Icons.workspace_premium : Icons.person,
-          color: owner ? Colors.amber : null,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 18,
+          vertical: 12,
         ),
-        title: Text('${p['display_name'] ?? 'Member'} ($label)'),
-        subtitle: Text(
-          '@${p['username'] ?? ''}${roles.isEmpty ? '' : '\n$roles'}',
+        onTap: busy ? null : () => edit(m, admin),
+        leading: CircleAvatar(
+          radius: 24,
+          backgroundColor: colors.primaryContainer,
+          child: owner
+              ? const Icon(Icons.workspace_premium, color: Colors.amber)
+              : Text(name.isEmpty ? '?' : name.substring(0, 1).toUpperCase()),
         ),
-        isThreeLine: roles.isNotEmpty,
-        trailing: admin
-            ? IconButton(
-                onPressed: busy ? null : () => edit(m),
-                icon: const Icon(Icons.edit),
-              )
-            : null,
+        title: Wrap(
+          spacing: 10,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(name, style: Theme.of(context).textTheme.titleMedium),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: colors.secondaryContainer,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(label, style: Theme.of(context).textTheme.labelSmall),
+            ),
+          ],
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text(
+            '@${p['username'] ?? ''}${roles.isEmpty ? '' : '\n$roles'}',
+          ),
+        ),
+        trailing: const Icon(Icons.chevron_right),
       ),
     );
   }

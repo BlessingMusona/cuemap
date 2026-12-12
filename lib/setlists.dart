@@ -1,7 +1,45 @@
 import 'package:flutter/material.dart';
+
+import 'main.dart' show defaults;
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+
+Future<void> openTeamService(
+  BuildContext context,
+  String teamId,
+  String serviceId,
+  bool editable,
+) async {
+  final db = Supabase.instance.client;
+  try {
+    final row = await db
+        .from('setlists')
+        .select()
+        .eq('team_id', teamId)
+        .eq('id', serviceId)
+        .single();
+    final songs = await db
+        .from('roadmaps')
+        .select('id,data')
+        .eq('team_id', teamId);
+    if (!context.mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _SetlistEditor(
+          teamId: teamId,
+          editable: editable,
+          row: row,
+          songs: songs,
+        ),
+      ),
+    );
+  } catch (e) {
+    if (context.mounted)
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+  }
+}
 
 class TeamSetlists extends StatefulWidget {
   final String teamId;
@@ -18,7 +56,7 @@ class _TeamSetlistsState extends State<TeamSetlists> {
       .from('setlists')
       .select()
       .eq('team_id', widget.teamId)
-      .order('service_date');
+      .order('service_date', ascending: true);
   @override
   void initState() {
     super.initState();
@@ -80,21 +118,45 @@ class _TeamSetlistsState extends State<TeamSetlists> {
       builder: (context, s) {
         if (s.hasError) return Center(child: Text('${s.error}'));
         if (!s.hasData) return const Center(child: CircularProgressIndicator());
+        final now = DateTime.now();
+        final today = DateTime(now.year, now.month, now.day);
+        final upcoming = s.data!
+            .where(
+              (r) =>
+                  !(DateTime.tryParse('${r['service_date']}') ?? DateTime(1900))
+                      .isBefore(today),
+            )
+            .toList();
+        final past = s.data!
+            .where((r) => !upcoming.contains(r))
+            .toList()
+            .reversed;
         return ListView(
           padding: const EdgeInsets.all(20),
           children: [
             if (s.data!.isEmpty) const Text('No setlists yet.'),
-            for (final r in s.data!)
-              Card(
-                child: ListTile(
-                  title: Text('${r['name']}'),
-                  subtitle: Text(
-                    '${r['service_date']} • ${(r['song_ids'] as List).length} songs',
-                  ),
-                  onTap: () => open(r),
-                  trailing: const Icon(Icons.chevron_right),
+            for (final group in [upcoming, past]) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  identical(group, upcoming)
+                      ? "Upcoming services"
+                      : "Past services",
+                  style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
+              for (final r in group)
+                Card(
+                  child: ListTile(
+                    title: Text('${r['name']}'),
+                    subtitle: Text(
+                      '${MaterialLocalizations.of(context).formatFullDate(DateTime.tryParse('${r['service_date']}') ?? DateTime(1900))} • ${(r['song_ids'] as List).length} songs',
+                    ),
+                    onTap: () => open(r),
+                    trailing: const Icon(Icons.chevron_right),
+                  ),
+                ),
+            ],
           ],
         );
       },
@@ -351,6 +413,7 @@ class _LiveSet extends StatefulWidget {
 class _LiveSetState extends State<_LiveSet> {
   int index = 0;
   bool visible = true;
+  double textSize = 20;
   final db = Supabase.instance.client;
   late Future<Map<String, String>> notes;
   Future<Map<String, String>> load() async {
@@ -383,6 +446,13 @@ class _LiveSetState extends State<_LiveSet> {
         title: Text('${index + 1} / ${widget.songs.length}'),
         actions: [
           IconButton(
+            onPressed: () => setState(() {
+              textSize = textSize >= 28 ? 16 : textSize + 4;
+            }),
+            icon: const Icon(Icons.format_size),
+            tooltip: 'Change text size',
+          ),
+          IconButton(
             onPressed: () => setState(() => visible = !visible),
             icon: Icon(visible ? Icons.visibility : Icons.visibility_off),
             tooltip: 'Toggle my notes',
@@ -398,15 +468,35 @@ class _LiveSetState extends State<_LiveSet> {
               '${s['title']}',
               style: Theme.of(context).textTheme.headlineLarge,
             ),
-            Text('Key: ${s['key'] ?? ''} • Tempo: ${s['tempo'] ?? ''}'),
+            Text(
+              'Key: ${s['key'] ?? ''}  •  ${s['tempo'] ?? ''} BPM  •  ${s['time'] ?? ''}',
+            ),
+            const SizedBox(height: 16),
             if (n.hasError) const Text('Personal notes could not load.'),
             for (final raw in (s['sections'] as List? ?? []))
               Card(
                 child: ListTile(
-                  leading: CircleAvatar(child: Text('${raw['type']}')),
+                  leading: Container(
+                    width: 64,
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 8,
+                      horizontal: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      defaults['${raw['type']}'] ?? '${raw['type']}',
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
                   title: Text(
                     '${raw['cue'] ?? ''}',
-                    style: const TextStyle(fontSize: 22),
+                    style: TextStyle(fontSize: textSize),
                   ),
                   subtitle:
                       visible &&
@@ -414,9 +504,9 @@ class _LiveSetState extends State<_LiveSet> {
                           n.data?.containsKey(raw['section_id']) == true
                       ? Text(
                           n.data![raw['section_id']]!,
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: Colors.purple,
-                            fontSize: 18,
+                            fontSize: textSize - 2,
                           ),
                         )
                       : null,

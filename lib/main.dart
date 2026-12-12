@@ -1,7 +1,10 @@
 import 'dart:convert';
 import 'dart:math';
+
 import 'personal_notes.dart';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
+
 import 'account_gate.dart';
 
 import 'package:flutter/material.dart';
@@ -49,19 +52,27 @@ const cues = [
 String newSectionId() {
   final r = Random.secure();
   final b = List<int>.generate(16, (_) => r.nextInt(256));
-  b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+  b[6] = (b[6] & 15) | 64;
+  b[8] = (b[8] & 63) | 128;
   final h = b.map((v) => v.toRadixString(16).padLeft(2, '0')).join();
-  return '${h.substring(0,8)}-${h.substring(8,12)}-${h.substring(12,16)}-${h.substring(16,20)}-${h.substring(20)}';
+  return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
 }
+
 void ensureSectionIds(Map song) {
   final seen = <String>{};
   for (final s in song['sections']) {
     final id = s['section_id'];
-    if (id is! String || !RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$').hasMatch(id) || !seen.add(id)) {
-      s['section_id'] = newSectionId(); seen.add(s['section_id'] as String);
+    if (id is! String ||
+        !RegExp(
+          r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+        ).hasMatch(id) ||
+        !seen.add(id)) {
+      s['section_id'] = newSectionId();
+      seen.add(s['section_id'] as String);
     }
   }
 }
+
 Map<String, dynamic> newSong() => {
   'title': 'Untitled song',
   'artist': '',
@@ -75,21 +86,40 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
   await Supabase.initialize(
-    url: const String.fromEnvironment('SUPABASE_URL', defaultValue: 'https://cxpeyahdupwucgepgqvs.supabase.co'),
-    anonKey: const String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY', defaultValue: 'sb_publishable_IPS3eMb7e6JKlyuk9YkaKA_rGSgJfFG'),
+    url: const String.fromEnvironment(
+      'SUPABASE_URL',
+      defaultValue: 'https://cxpeyahdupwucgepgqvs.supabase.co',
+    ),
+    anonKey: const String.fromEnvironment(
+      'SUPABASE_PUBLISHABLE_KEY',
+      defaultValue: 'sb_publishable_IPS3eMb7e6JKlyuk9YkaKA_rGSgJfFG',
+    ),
   );
-  runApp(AccountGate(workspace: (id, back) => CueMap(prefs, userId: id, onBack: back)));
+  runApp(
+    AccountGate(
+      workspace: (id, back) => CueMap(prefs, userId: id, onBack: back),
+    ),
+  );
 }
 
 class CueMap extends StatefulWidget {
   final SharedPreferences prefs;
   final String userId;
   final VoidCallback? onBack;
-  final Map<String,dynamic>? sharedSong;
+  final Map<String, dynamic>? sharedSong;
   final bool sharedEditable;
   final String? roadmapId;
-  final Future<void> Function(Map<String,dynamic>)? onSharedSave;
-  const CueMap(this.prefs, {super.key, this.userId = "local", this.onBack, this.sharedSong, this.sharedEditable = false, this.onSharedSave, this.roadmapId});
+  final Future<void> Function(Map<String, dynamic>)? onSharedSave;
+  const CueMap(
+    this.prefs, {
+    super.key,
+    this.userId = "local",
+    this.onBack,
+    this.sharedSong,
+    this.sharedEditable = false,
+    this.onSharedSave,
+    this.roadmapId,
+  });
   @override
   State<CueMap> createState() => _CueMapState();
 }
@@ -109,22 +139,32 @@ class _CueMapState extends State<CueMap> {
   @override
   void initState() {
     super.initState();
-    songs = jsonDecode(widget.prefs.getString('${widget.userId}:songs') ?? '[]');
+    songs = jsonDecode(
+      widget.prefs.getString('${widget.userId}:songs') ?? '[]',
+    );
     sets = jsonDecode(widget.prefs.getString('${widget.userId}:sets') ?? '[]');
     abbreviations = Map<String, String>.from(
       jsonDecode(
-        widget.prefs.getString('${widget.userId}:abbreviations') ?? jsonEncode(defaults),
+        widget.prefs.getString('${widget.userId}:abbreviations') ??
+            jsonEncode(defaults),
       ),
     );
     theme = widget.prefs.getString('${widget.userId}:theme') ?? 'System';
-    if (widget.sharedSong != null) { songs = [jsonDecode(jsonEncode(widget.sharedSong))]; page = 2; sequence = true; }
+    if (widget.sharedSong != null) {
+      songs = [jsonDecode(jsonEncode(widget.sharedSong))];
+      page = 2;
+      sequence = true;
+    }
   }
 
   void save() {
     if (widget.sharedSong != null) return;
     widget.prefs.setString('${widget.userId}:songs', jsonEncode(songs));
     widget.prefs.setString('${widget.userId}:sets', jsonEncode(sets));
-    widget.prefs.setString('${widget.userId}:abbreviations', jsonEncode(abbreviations));
+    widget.prefs.setString(
+      '${widget.userId}:abbreviations',
+      jsonEncode(abbreviations),
+    );
     widget.prefs.setString('${widget.userId}:theme', theme);
   }
 
@@ -242,7 +282,7 @@ class _CueMapState extends State<CueMap> {
   }
 
   Future<List<int>> unused() async => [];
-  Future<void> export(Map song, {Map<String,String> notes = const {}}) async {
+  Future<void> export(Map song, {Map<String, String> notes = const {}}) async {
     final doc = pw.Document();
     doc.addPage(
       pw.MultiPage(
@@ -303,7 +343,8 @@ class _CueMapState extends State<CueMap> {
                     ),
                   ),
                   pw.SizedBox(width: 7),
-                  if ('${s['cue']}${s['bars'] ?? ''}'.isNotEmpty || notes.containsKey(s['section_id']))
+                  if ('${s['cue']}${s['bars'] ?? ''}'.isNotEmpty ||
+                      notes.containsKey(s['section_id']))
                     pw.Expanded(
                       child: pw.Container(
                         padding: const pw.EdgeInsets.symmetric(
@@ -314,10 +355,23 @@ class _CueMapState extends State<CueMap> {
                           border: pw.Border.all(),
                           borderRadius: pw.BorderRadius.circular(8),
                         ),
-                        child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
-                          pw.Text('${s['cue']}${(s['bars'] ?? '').isEmpty ? '' : '  (${s['bars']} bars)'}', style: const pw.TextStyle(fontSize: 10)),
-                          if (notes.containsKey(s['section_id'])) pw.Text('Personal: ${notes[s['section_id']]}', style: const pw.TextStyle(fontSize: 10, color: PdfColors.purple700)),
-                        ]),
+                        child: pw.Column(
+                          crossAxisAlignment: pw.CrossAxisAlignment.start,
+                          children: [
+                            pw.Text(
+                              '${s['cue']}${(s['bars'] ?? '').isEmpty ? '' : '  (${s['bars']} bars)'}',
+                              style: const pw.TextStyle(fontSize: 10),
+                            ),
+                            if (notes.containsKey(s['section_id']))
+                              pw.Text(
+                                'Personal: ${notes[s['section_id']]}',
+                                style: const pw.TextStyle(
+                                  fontSize: 10,
+                                  color: PdfColors.purple700,
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                 ],
@@ -430,6 +484,7 @@ class _CueMapState extends State<CueMap> {
               sequence = false;
             }),
             trailing: PopupMenuButton<String>(
+              icon: const Icon(Icons.settings_outlined),
               onSelected: (v) {
                 if (v == 'Duplicate') {
                   change(() => songs.add(jsonDecode(jsonEncode(songs[i]))));
@@ -588,7 +643,9 @@ class _CueMapState extends State<CueMap> {
                                         borderRadius: BorderRadius.circular(20),
                                         onTap: () async {
                                           final type = await showDialog<String>(
-                                            context: (navKey.currentContext ?? context),
+                                            context:
+                                                (navKey.currentContext ??
+                                                context),
                                             builder: (ctx) => SimpleDialog(
                                               title: const Text(
                                                 'Change section',
@@ -680,17 +737,17 @@ class _CueMapState extends State<CueMap> {
                                       ),
                                       PopupMenuButton<String>(
                                         icon: const Icon(
-                                          Icons.more_vert,
+                                          Icons.edit_outlined,
                                           color: Colors.black54,
                                           size: 20,
                                         ),
                                         onSelected: (v) async {
                                           if (v == 'duplicate') {
                                             change(
-                                              () => sections.insert(
-                                                i + 1,
-                                                {...Map<String, dynamic>.from(s), 'section_id': newSectionId()},
-                                              ),
+                                              () => sections.insert(i + 1, {
+                                                ...Map<String, dynamic>.from(s),
+                                                'section_id': newSectionId(),
+                                              }),
                                             );
                                           } else if (v == 'delete') {
                                             change(() => sections.removeAt(i));
@@ -862,19 +919,75 @@ class _CueMapState extends State<CueMap> {
   @override
   Widget build(BuildContext context) {
     if (widget.sharedSong != null) {
-      return Scaffold(appBar: AppBar(title: Text(widget.sharedEditable ? 'Shared roadmap' : 'Roadmap • View only'), actions: [
-        if (widget.sharedEditable) TextButton(onPressed: sharedBusy ? null : () async {
-          setState(() => sharedBusy = true);
-          try { ensureSectionIds(songs.first as Map); await widget.onSharedSave!(Map<String,dynamic>.from(songs.first as Map)); if (mounted) Navigator.of(context).pop(true); }
-          catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e'))); }
-          finally { if (mounted) setState(() => sharedBusy = false); }
-        }, child: Text(sharedBusy ? 'Saving…' : 'Save to team')),
-        if (widget.roadmapId != null) IconButton(tooltip: 'My personal notes', icon: const Icon(Icons.sticky_note_2_outlined, color: Colors.purple), onPressed: sharedBusy ? null : () {
-          final saved = Map<String,dynamic>.from(jsonDecode(jsonEncode(widget.sharedSong)) as Map);
-          Navigator.of(context).push(MaterialPageRoute(builder: (_) => PersonalNotes(roadmapId: widget.roadmapId!, song: saved, onExport: (notes) => export(saved, notes: notes))));
-        }),
-        IconButton(onPressed: () => export(songs.first), icon: const Icon(Icons.picture_as_pdf), tooltip: 'Export PDF'),
-      ]), body: AbsorbPointer(absorbing: sharedBusy, child: widget.sharedEditable ? editor() : ListView(padding: const EdgeInsets.all(16), children: [preview(songs.first)])));
+      return Scaffold(
+        appBar: AppBar(
+          title: Text(
+            widget.sharedEditable ? 'Shared roadmap' : 'Roadmap • View only',
+          ),
+          actions: [
+            if (widget.sharedEditable)
+              TextButton(
+                onPressed: sharedBusy
+                    ? null
+                    : () async {
+                        setState(() => sharedBusy = true);
+                        try {
+                          ensureSectionIds(songs.first as Map);
+                          await widget.onSharedSave!(
+                            Map<String, dynamic>.from(songs.first as Map),
+                          );
+                          if (mounted) Navigator.of(context).pop(true);
+                        } catch (e) {
+                          if (mounted)
+                            ScaffoldMessenger.of(context)
+                                .showSnackBar(SnackBar(content: Text('$e')));
+                        } finally {
+                          if (mounted) setState(() => sharedBusy = false);
+                        }
+                      },
+                child: Text(sharedBusy ? 'Saving…' : 'Save to team'),
+              ),
+            if (widget.roadmapId != null)
+              IconButton(
+                tooltip: 'My personal notes',
+                icon: const Icon(
+                  Icons.sticky_note_2_outlined,
+                  color: Colors.purple,
+                ),
+                onPressed: sharedBusy
+                    ? null
+                    : () {
+                        final saved = Map<String, dynamic>.from(
+                          jsonDecode(jsonEncode(widget.sharedSong)) as Map,
+                        );
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => PersonalNotes(
+                              roadmapId: widget.roadmapId!,
+                              song: saved,
+                              onExport: (notes) => export(saved, notes: notes),
+                            ),
+                          ),
+                        );
+                      },
+              ),
+            IconButton(
+              onPressed: () => export(songs.first),
+              icon: const Icon(Icons.picture_as_pdf),
+              tooltip: 'Export PDF',
+            ),
+          ],
+        ),
+        body: AbsorbPointer(
+          absorbing: sharedBusy,
+          child: widget.sharedEditable
+              ? editor()
+              : ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [preview(songs.first)],
+                ),
+        ),
+      );
     }
     final names = ['Home', 'Songs', 'Editor', 'Setlists', 'Live', 'Settings'];
     final icons = [
@@ -898,7 +1011,16 @@ class _CueMapState extends State<CueMap> {
           : ThemeMode.system,
       home: Builder(
         builder: (ctx) => Scaffold(
-          appBar: AppBar(title: Text('CueMap • ${names[page]}'), actions: [if(widget.onBack != null) TextButton(onPressed: widget.onBack, child: const Text('Teams'))]),
+          appBar: AppBar(
+            title: Text('CueMap • ${names[page]}'),
+            actions: [
+              if (widget.onBack != null)
+                TextButton(
+                  onPressed: widget.onBack,
+                  child: const Text('Teams'),
+                ),
+            ],
+          ),
           drawer: Drawer(
             child: ListView(
               children: [
@@ -1156,12 +1278,13 @@ class _SequenceDialogState extends State<_SequenceDialog> {
                                       overflow: TextOverflow.ellipsis,
                                     ),
                               trailing: PopupMenuButton<String>(
+                                icon: const Icon(Icons.edit_outlined),
                                 onSelected: (v) => setState(() {
                                   if (v == 'duplicate') {
-                                    widget.draft.insert(
-                                      i + 1,
-                                      {...Map<String, dynamic>.from(s), 'section_id': newSectionId()},
-                                    );
+                                    widget.draft.insert(i + 1, {
+                                      ...Map<String, dynamic>.from(s),
+                                      'section_id': newSectionId(),
+                                    });
                                   } else {
                                     widget.draft.removeAt(i);
                                   }
