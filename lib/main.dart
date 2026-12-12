@@ -889,15 +889,8 @@ class _CueMapState extends State<CueMap> {
       navigatorKey: navKey,
       debugShowCheckedModeBanner: false,
       title: 'CueMap',
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xff4169e1),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorSchemeSeed: const Color(0xff4169e1),
-        brightness: Brightness.dark,
-        useMaterial3: true,
-      ),
+      theme: portalTheme(),
+      darkTheme: portalTheme(Brightness.dark),
       themeMode: theme == 'Dark'
           ? ThemeMode.dark
           : theme == 'Light'
