@@ -62,6 +62,7 @@ class _SharedLibraryState extends State<SharedLibrary> {
           prefs,
           userId: db.auth.currentUser!.id,
           sharedSong: data,
+          roadmapId: roadmapId,
           sharedEditable: widget.editable,
           onSharedSave: (value) async {
             if (!widget.editable) {
