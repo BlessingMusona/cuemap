@@ -67,7 +67,10 @@ class CueMap extends StatefulWidget {
   final SharedPreferences prefs;
   final String userId;
   final VoidCallback? onBack;
-  const CueMap(this.prefs, {super.key, this.userId = "local", this.onBack});
+  final Map<String,dynamic>? sharedSong;
+  final bool sharedEditable;
+  final Future<void> Function(Map<String,dynamic>)? onSharedSave;
+  const CueMap(this.prefs, {super.key, this.userId = "local", this.onBack, this.sharedSong, this.sharedEditable = false, this.onSharedSave});
   @override
   State<CueMap> createState() => _CueMapState();
 }
@@ -79,6 +82,7 @@ class _CueMapState extends State<CueMap> {
   late List<dynamic> sets;
   late String theme;
   bool sequence = false;
+  bool sharedBusy = false;
   int page = 0;
   int selected = 0;
   int setIndex = 0;
@@ -94,9 +98,11 @@ class _CueMapState extends State<CueMap> {
       ),
     );
     theme = widget.prefs.getString('${widget.userId}:theme') ?? 'System';
+    if (widget.sharedSong != null) { songs = [jsonDecode(jsonEncode(widget.sharedSong))]; page = 2; sequence = true; }
   }
 
   void save() {
+    if (widget.sharedSong != null) return;
     widget.prefs.setString('${widget.userId}:songs', jsonEncode(songs));
     widget.prefs.setString('${widget.userId}:sets', jsonEncode(sets));
     widget.prefs.setString('${widget.userId}:abbreviations', jsonEncode(abbreviations));
@@ -121,7 +127,7 @@ class _CueMapState extends State<CueMap> {
   Future<String?> ask(String title, String value) async {
     var v = value;
     return showDialog<String>(
-      context: navKey.currentContext!,
+      context: navKey.currentContext ?? context,
       builder: (ctx) => AlertDialog(
         title: Text(title),
         content: TextFormField(
@@ -149,7 +155,7 @@ class _CueMapState extends State<CueMap> {
         .toList();
     final labels = Map<String, String>.from(abbreviations);
     final ok = await showDialog<bool>(
-      context: navKey.currentContext!,
+      context: navKey.currentContext ?? context,
       builder: (ctx) => _SequenceDialog(draft: draft, labels: labels),
     );
     if (ok == true)
@@ -162,7 +168,7 @@ class _CueMapState extends State<CueMap> {
   Future<void> editSection(Map section) async {
     String cue = section['cue'] ?? '', bars = section['bars'] ?? '';
     final ok = await showDialog<bool>(
-      context: navKey.currentContext!,
+      context: navKey.currentContext ?? context,
       builder: (ctx) => AlertDialog(
         title: Text(section['type']),
         content: SingleChildScrollView(
@@ -563,7 +569,7 @@ class _CueMapState extends State<CueMap> {
                                         borderRadius: BorderRadius.circular(20),
                                         onTap: () async {
                                           final type = await showDialog<String>(
-                                            context: navKey.currentContext!,
+                                            context: navKey.currentContext ?? context,
                                             builder: (ctx) => SimpleDialog(
                                               title: const Text(
                                                 'Change section',
@@ -836,6 +842,17 @@ class _CueMapState extends State<CueMap> {
   );
   @override
   Widget build(BuildContext context) {
+    if (widget.sharedSong != null) {
+      return Scaffold(appBar: AppBar(title: Text(widget.sharedEditable ? 'Shared roadmap' : 'Roadmap • View only'), actions: [
+        if (widget.sharedEditable) TextButton(onPressed: sharedBusy ? null : () async {
+          setState(() => sharedBusy = true);
+          try { await widget.onSharedSave!(Map<String,dynamic>.from(songs.first as Map)); if (mounted) Navigator.of(context).pop(true); }
+          catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e'))); }
+          finally { if (mounted) setState(() => sharedBusy = false); }
+        }, child: Text(sharedBusy ? 'Saving…' : 'Save to team')),
+        if (!widget.sharedEditable) IconButton(onPressed: () => export(songs.first), icon: const Icon(Icons.picture_as_pdf), tooltip: 'Export PDF'),
+      ]), body: AbsorbPointer(absorbing: sharedBusy, child: widget.sharedEditable ? editor() : ListView(padding: const EdgeInsets.all(16), children: [preview(songs.first)])));
+    }
     final names = ['Home', 'Songs', 'Editor', 'Setlists', 'Live', 'Settings'];
     final icons = [
       Icons.home,
