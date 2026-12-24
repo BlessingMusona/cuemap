@@ -6,6 +6,7 @@ import 'dart:async';
 import 'team_workspace.dart';
 import 'shared_library.dart';
 import 'setlists.dart';
+import 'scheduling.dart';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -273,6 +274,25 @@ class _LoginState extends State<Login> {
   );
 }
 
+/// Push personal tools onto the existing portal navigator; shared by the
+/// dashboard entry points and navigation regression tests.
+Future<void> openPersonalRoadmapsRoute(
+  BuildContext context,
+  Widget Function(VoidCallback onBack) workspace,
+) async {
+  await Navigator.of(context).push<void>(
+    MaterialPageRoute<void>(
+      settings: const RouteSettings(name: '/personal-roadmaps'),
+      builder: (routeContext) => workspace(() {
+        if (routeContext.mounted &&
+            ModalRoute.of(routeContext)?.isCurrent == true) {
+          Navigator.of(routeContext).pop();
+        }
+      }),
+    ),
+  );
+}
+
 class Portal extends StatefulWidget {
   final Map<String, dynamic> profile;
   final VoidCallback logout;
@@ -288,16 +308,27 @@ class Portal extends StatefulWidget {
 }
 
 class _PortalState extends State<Portal> {
-  bool local = false;
+  bool _personalOpening = false;
   int page = 0;
   ThemeMode mode = ThemeMode.system;
+  // Keep the approved-session MaterialApp and navigator mounted. Personal
+  // roadmaps are a normal route, not a second app replacing the dashboard.
+  Future<void> _openPersonalWorkspace(BuildContext context) async {
+    if (_personalOpening || !mounted) return;
+    _personalOpening = true;
+    try {
+      await openPersonalRoadmapsRoute(
+        context,
+        (back) => widget.workspace(widget.profile['id'] as String, back),
+      );
+    } finally {
+      _personalOpening = false;
+      if (mounted) setState(() => page = 0);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (local)
-      return widget.workspace(
-        widget.profile['id'] as String,
-        () => setState(() => local = false),
-      );
     final owner = widget.profile['is_owner'] == true;
     final labels = ['Home', 'Services', 'Songs', 'Teams', 'More'];
     final icons = [
@@ -360,7 +391,8 @@ class _PortalState extends State<Portal> {
                       child: ListTile(
                         leading: const Icon(Icons.edit_note),
                         title: const Text('Personal roadmaps'),
-                        onTap: () => setState(() => local = true),
+                        subtitle: const Text('Your device-only song library and settings'),
+                        onTap: () => _openPersonalWorkspace(context),
                       ),
                     ),
                   ],
@@ -369,7 +401,7 @@ class _PortalState extends State<Portal> {
                   key: ValueKey(page),
                   profile: widget.profile,
                   section: page,
-                  openLocal: () => setState(() => local = true),
+                  openLocal: () => _openPersonalWorkspace(context),
                 );
           return Scaffold(
             appBar: AppBar(
@@ -564,6 +596,33 @@ class _TeamsState extends State<Teams> {
               editable: editable(t, members),
             ),
     );
+  }
+
+  Future<void> chooseScheduling(List teams,{bool inbox=false}) async {
+    if (teams.isEmpty) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Join or create a worship team first.')),
+      );
+      return;
+    }
+    final Map? team = teams.length == 1
+        ? teams.first as Map
+        : await showDialog<Map>(
+            context: context,
+            builder: (ctx) => SimpleDialog(
+              title: const Text('Choose worship team'),
+              children: [
+                for (final t in teams)
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(ctx, t),
+                    child: Text('${t['name']}'),
+                  ),
+              ],
+            ),
+          );
+    if (team != null && mounted) {
+      await go(TeamSchedulingPage(teamId: team['id'].toString(),openInbox:inbox));
+    }
   }
 
   Map? findTeam(List teams, dynamic id) {
@@ -881,7 +940,7 @@ class _TeamsState extends State<Teams> {
             action(
               Icons.edit_note,
               'Personal roadmaps',
-              'Your own workspace',
+              'Private library on this device',
               widget.openLocal,
             ),
           ],
@@ -982,7 +1041,21 @@ class _TeamsState extends State<Teams> {
                         ),
                 ),
               ],
-              if (widget.section == 1) servicePanel,
+              if (widget.section == 1) ...[
+                action(
+                  Icons.event_available_outlined,
+                  'Team scheduling',
+                  'Calendar, assignments and service readiness',
+                  () => chooseScheduling(teams),
+                ),
+                action(
+                  Icons.notifications_none,
+                  'Scheduling inbox',
+                  'Invitations, service changes and upcoming reminders',
+                  () => chooseScheduling(teams,inbox:true),
+                ),
+                servicePanel,
+              ],
               if (widget.section == 2) ...[
                 heading('Song libraries'),
                 for (final t in teams)

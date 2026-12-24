@@ -107,6 +107,7 @@ class _SharedLibraryState extends State<SharedLibrary> {
               }
 
               refresh();
+              return roadmapId!;
             } finally {
               saving = false;
             }

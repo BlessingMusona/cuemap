@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'shared_library.dart';
 import 'setlists.dart';
+import 'scheduling.dart';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -508,6 +509,11 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
                         label: const Text('Songs'),
                       ),
                       OutlinedButton.icon(
+                        onPressed: () => openPage(TeamSchedulingPage(teamId: teamId)),
+                        icon: const Icon(Icons.event_available_outlined),
+                        label: const Text('Scheduling'),
+                      ),
+                      OutlinedButton.icon(
                         onPressed: () => setState(() {
                           people = true;
                         }),
@@ -601,7 +607,11 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
           horizontal: 18,
           vertical: 12,
         ),
-        onTap: busy ? null : () => edit(m, admin),
+        onTap: busy ? null : () => openPage(MemberScheduleProfile(
+          teamId: teamId,
+          initialMember: m,
+          onManage: admin ? (row) => edit(row, true) : null,
+        )),
         leading: CircleAvatar(
           radius: 24,
           backgroundColor: colors.primaryContainer,
@@ -631,7 +641,11 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
             '@${p['username'] ?? ''}${roles.isEmpty ? '' : '\n$roles'}',
           ),
         ),
-        trailing: const Icon(Icons.chevron_right),
+        trailing: admin ? IconButton(
+          onPressed: busy ? null : () => edit(m, true),
+          icon: const Icon(Icons.edit_outlined),
+          tooltip: 'Manage member access',
+        ) : const Icon(Icons.chevron_right),
       ),
     );
   }
