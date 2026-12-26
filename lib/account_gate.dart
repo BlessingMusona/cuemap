@@ -1032,7 +1032,7 @@ class _TeamsState extends State<Teams> {
                 const WorkspaceHeading('Scheduling'), const SizedBox(height: 10), scheduleLinks(),
               ],
               if (widget.section == 2) ...[
-                const WorkspaceHeading('Songs', large: true, subtitle: widget.team.name),
+                WorkspaceHeading('Songs', large: true, subtitle: widget.team.name),
                 const SizedBox(height: 22),
                 if (teams.isEmpty)
                   empty(Icons.library_music_outlined, 'No team libraries', 'Create a team to share arrangements.',
