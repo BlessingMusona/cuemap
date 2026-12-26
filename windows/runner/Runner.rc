@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.cuemap" "\0"
-            VALUE "FileDescription", "cuemap" "\0"
+            VALUE "CompanyName", "Flaqo Studios" "\0"
+            VALUE "FileDescription", "CueMap Pro" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "cuemap" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.cuemap. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Blessing Musona and Flaqo Studios. All rights reserved." "\0"
             VALUE "OriginalFilename", "cuemap.exe" "\0"
-            VALUE "ProductName", "cuemap" "\0"
+            VALUE "ProductName", "CueMap Pro" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

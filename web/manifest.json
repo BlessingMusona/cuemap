@@ -1,12 +1,12 @@
 {
-    "name": "CueMap",
-    "short_name": "CueMap",
-    "description": "Create, edit and export professional song roadmaps.",
+    "name": "CueMap Pro",
+    "short_name": "CueMap Pro",
+    "description": "Worship planning, song roadmaps and live performance. Published by Flaqo Studios.",
     "start_url": "./",
     "scope": "./",
     "display": "standalone",
-    "background_color": "#FFFFFF",
-    "theme_color": "#4169E1",
+    "background_color": "#202227",
+    "theme_color": "#202227",
     "orientation": "any",
     "prefer_related_applications": false,
     "icons": [
@@ -19,6 +19,18 @@
             "src": "icons/Icon-512.png",
             "sizes": "512x512",
             "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "icons/Icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
         }
     ]
 }
