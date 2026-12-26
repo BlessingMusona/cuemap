@@ -34,7 +34,7 @@ anything you wish to keep. The ZIP is incremental, not a standalone Flutter app.
 ```bash
 cd ~/Desktop/Development/cuemap
 git status -sb
-unzip -o ~/Downloads/CueMap-Pro-Adaptive-Workspace.zip -d .
+unzip -o ~/Downloads/CueMap-Pro-Cloud-Builds.zip -d .
 git diff --check
 flutter pub get
 flutter analyze --no-fatal-infos --no-fatal-warnings

@@ -103,6 +103,11 @@ class _CueMapBootstrap extends StatefulWidget {
 
 class _CueMapBootstrapState extends State<_CueMapBootstrap> {
   late final Future<SharedPreferences> _ready = _initialize();
+  bool _openingDone = false;
+
+  void _finishOpening() {
+    if (mounted && !_openingDone) setState(() => _openingDone = true);
+  }
 
   Future<SharedPreferences> _initialize() async {
     final prefs = await SharedPreferences.getInstance();
@@ -123,7 +128,7 @@ class _CueMapBootstrapState extends State<_CueMapBootstrap> {
   Widget build(BuildContext context) => FutureBuilder<SharedPreferences>(
     future: _ready,
     builder: (context, snapshot) {
-      if (snapshot.hasData) {
+      if (_openingDone && snapshot.hasData) {
         final prefs = snapshot.data!;
         return AccountGate(
           workspace: (id, back) => CueMap(prefs, userId: id, onBack: back),
@@ -134,7 +139,9 @@ class _CueMapBootstrapState extends State<_CueMapBootstrap> {
         debugShowCheckedModeBanner: false,
         theme: portalTheme(),
         darkTheme: portalTheme(Brightness.dark),
-        home: Scaffold(body: snapshot.hasError
+        home: Scaffold(body: !_openingDone
+          ? CueMapOpening(onComplete: _finishOpening)
+          : snapshot.hasError
           ? Center(child: Padding(
               padding: const EdgeInsets.all(24),
               child: Column(mainAxisSize: MainAxisSize.min, children: [

@@ -9,6 +9,7 @@ export 'cuemap_theme.dart' show portalTheme;
 import 'dart:async';
 
 import 'team_workspace.dart';
+import 'team_portal_picker.dart';
 import 'shared_library.dart';
 import 'setlists.dart';
 import 'scheduling.dart';
@@ -33,10 +34,23 @@ class _AccountGateState extends State<AccountGate> {
   String? error;
   bool loading = true;
   int generation = 0;
+  String? _observedUser;
+  int _profileCheck = 0;
   @override
   void initState() {
     super.initState();
-    sub = db.auth.onAuthStateChange.listen((_) => refresh());
+    _observedUser = db.auth.currentUser?.id;
+    sub = db.auth.onAuthStateChange.listen((_) {
+      final current = db.auth.currentUser?.id;
+      // Token refreshes and same-account credential updates must not eject a
+      // musician from their selected team or discard a live/editing route.
+      if (current != _observedUser) {
+        _observedUser = current;
+        refresh();
+      } else if (current != null && !loading && profile != null) {
+        unawaited(_verifyProfile(current));
+      }
+    });
     refresh();
   }
 
@@ -73,6 +87,26 @@ class _AccountGateState extends State<AccountGate> {
     }
   }
 
+  Future<void> _verifyProfile(String userId) async {
+    final check = ++_profileCheck;
+    final authGeneration = generation;
+    try {
+      final next = await db.from('profiles').select().eq('id', userId).maybeSingle();
+      if (!mounted || generation != authGeneration || check != _profileCheck ||
+          db.auth.currentUser?.id != userId) return;
+      // A change in approval or platform ownership must exit the old portal.
+      if (next == null || next['status'] != 'approved' ||
+          (next['is_owner'] == true) != (profile?['is_owner'] == true)) {
+        await refresh();
+      } else {
+        setState(() => profile = next);
+      }
+    } catch (_) {
+      // Network failure does not revoke a valid session; every team query and
+      // mutation still requires backend authorization.
+    }
+  }
+
   void logout() async {
     try {
       await db.auth.signOut();
@@ -84,7 +118,7 @@ class _AccountGateState extends State<AccountGate> {
   @override
   Widget build(BuildContext context) {
     if (!loading && error == null && profile?['status'] == 'approved') {
-      return Portal(
+      return TeamPortalEntry(
         key: ValueKey(profile!['id']),
         profile: profile!,
         logout: logout,
@@ -298,7 +332,85 @@ Future<void> openPersonalRoadmapsRoute(
   );
 }
 
+/// One signed-in account, one active team portal. Re-keying the navigator
+/// on a team change drops all previous team routes, state and subscriptions.
+class TeamPortalEntry extends StatefulWidget {
+  const TeamPortalEntry({super.key, required this.profile, required this.logout,
+    required this.workspace});
+  final Map<String, dynamic> profile;
+  final VoidCallback logout;
+  final Widget Function(String, VoidCallback) workspace;
+
+  @override
+  State<TeamPortalEntry> createState() => _TeamPortalEntryState();
+}
+
+class _TeamPortalEntryState extends State<TeamPortalEntry> {
+  TeamPortalOption? _selected;
+  ThemeMode _mode = ThemeMode.system;
+
+  String get _user => widget.profile['id'].toString();
+
+  Future<List<TeamPortalOption>> _load() async {
+    final teams = await db.from('teams').select('id,name,creator').order('name');
+    final members = await db.from('members').select('user_id,team_id,permission')
+      .eq('user_id', _user);
+    return authorizedTeamPortals(teams: teams, memberships: members, userId: _user,
+      owner: widget.profile['is_owner'] == true);
+  }
+
+  Future<Object?> _create(String name) async =>
+    await db.rpc('create_team', params: {'team_name': name});
+
+  @override
+  Widget build(BuildContext context) {
+    final team = _selected;
+    if (team != null) {
+      return Portal(
+        key: ValueKey('$_user:${team.id}'),
+        team: team,
+        profile: widget.profile,
+        logout: widget.logout,
+        workspace: widget.workspace,
+        initialMode: _mode,
+        onModeChanged: (value) => _mode = value,
+        onSwitchTeam: () => setState(() => _selected = null),
+      );
+    }
+    return MaterialApp(
+      title: cueMapAppName, debugShowCheckedModeBanner: false,
+      theme: portalTheme(), darkTheme: portalTheme(Brightness.dark), themeMode: _mode,
+      home: Builder(builder: (context) {
+        Future<void> push(Widget screen) async {
+          await Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+          if (mounted) setState(() {});
+        }
+        return TeamPortalPicker(
+          key: ValueKey('directory:$_user'),
+          name: '${widget.profile['display_name'] ?? 'Account'}', userId: _user,
+          load: _load, createTeam: _create,
+          onSelect: (team) => setState(() => _selected = team),
+          onSignOut: widget.logout,
+          onPersonal: () => openPersonalRoadmapsRoute(context,
+            (back) => widget.workspace(_user, back)),
+          onAccount: () => push(Scaffold(appBar: AppBar(title: const Text('Account settings')),
+            body: AccountSettings(profile: widget.profile))),
+          onOwner: widget.profile['is_owner'] == true
+            ? () => push(Scaffold(appBar: AppBar(title: const Text('Owner Studio')),
+                body: const OwnerStudio())) : null,
+          onAbout: () => push(const AboutCueMapPage()),
+          onShare: () => push(const ShareCueMapPage()),
+        );
+      }),
+    );
+  }
+}
+
 class Portal extends StatefulWidget {
+  final TeamPortalOption team;
+  final VoidCallback onSwitchTeam;
+  final ThemeMode initialMode;
+  final ValueChanged<ThemeMode> onModeChanged;
   final Map<String, dynamic> profile;
   final VoidCallback logout;
   final Widget Function(String, VoidCallback) workspace;
@@ -307,6 +419,10 @@ class Portal extends StatefulWidget {
     required this.profile,
     required this.logout,
     required this.workspace,
+    required this.team,
+    required this.onSwitchTeam,
+    required this.initialMode,
+    required this.onModeChanged,
   });
   @override
   State<Portal> createState() => _PortalState();
@@ -324,7 +440,24 @@ class _PortalState extends State<Portal> {
     });
   });
   int page = 0;
-  ThemeMode mode = ThemeMode.system;
+  late ThemeMode mode = widget.initialMode;
+  void _setMode(ThemeMode value) {
+    setState(() => mode = value);
+    widget.onModeChanged(value);
+  }
+
+  Future<void> _switchTeam() async {
+    if (_desktopNavigating || !mounted || _routes.top is PopupRoute<dynamic>) return;
+    final navigator = _navigatorKey.currentState;
+    if (navigator == null) return;
+    _desktopNavigating = true;
+    try {
+      // Honor unsaved-editor and modal guards just like sidebar navigation.
+      if (await _routes.returnToRoot(navigator) && mounted) widget.onSwitchTeam();
+    } finally {
+      _desktopNavigating = false;
+    }
+  }
   // Keep the approved-session MaterialApp and navigator mounted. Personal
   // roadmaps are a normal route, not a second app replacing the dashboard.
   Future<void> _openPersonalWorkspace(BuildContext context) async {
@@ -367,7 +500,7 @@ class _PortalState extends State<Portal> {
       WorkspaceDestination('Home', Icons.home_outlined),
       WorkspaceDestination('Services', Icons.event_outlined),
       WorkspaceDestination('Songs', Icons.library_music_outlined),
-      WorkspaceDestination('Teams', Icons.groups_outlined),
+      WorkspaceDestination('People', Icons.groups_outlined),
       WorkspaceDestination('More', Icons.settings_outlined),
     ];
     const mobileDestinations = [
@@ -398,6 +531,13 @@ class _PortalState extends State<Portal> {
       navigatorKey: _navigatorKey,
       navigatorObservers: [_routes],
       builder: (context, child) => WorkspaceShell(
+        header: Stack(children: [
+          ActiveTeamHeader(team: widget.team,
+            onSwitch: () => unawaited(_switchTeam()), blocked: _routes.top is PopupRoute<dynamic>),
+          if (_routes.top is RawDialogRoute<dynamic>)
+            Positioned.fill(child: AbsorbPointer(child: ColoredBox(
+              color: (_routes.top as RawDialogRoute<dynamic>).barrierColor ?? Colors.transparent))),
+        ]),
         sidebar: (width) {
           final top = _routes.top;
           return Stack(children: [
@@ -455,7 +595,7 @@ class _PortalState extends State<Portal> {
                       trailing: DropdownButton<ThemeMode>(
                         value: mode,
                         underline: const SizedBox.shrink(),
-                        onChanged: (value) { if (value != null) setState(() => mode = value); },
+                        onChanged: (value) { if (value != null) _setMode(value); },
                         items: const [
                           DropdownMenuItem(value: ThemeMode.system, child: Text('System')),
                           DropdownMenuItem(value: ThemeMode.light, child: Text('Light')),
@@ -469,9 +609,12 @@ class _PortalState extends State<Portal> {
                 const WorkspaceHeading('Workspace'),
                 const SizedBox(height: 10),
                 WorkspacePanel(padding: const EdgeInsets.all(4), child: Column(children: [
+                  WorkspaceAction(icon: Icons.swap_horiz_rounded, title: 'Switch team',
+                    subtitle: widget.team.name, onTap: () => unawaited(_switchTeam())),
+                  const Divider(height: 1, indent: 14, endIndent: 14),
                   if (!desktop) ...[
-                    WorkspaceAction(icon: Icons.groups_outlined, title: 'Worship teams',
-                      subtitle: 'Team members and administration', onTap: () => select(3)),
+                    WorkspaceAction(icon: Icons.groups_outlined, title: 'Team members',
+                      subtitle: 'People and administration for ${widget.team.name}', onTap: () => select(3)),
                     const Divider(height: 1, indent: 14, endIndent: 14),
                   ],
                   WorkspaceAction(icon: Icons.sensors, title: 'Live worship',
@@ -510,6 +653,8 @@ class _PortalState extends State<Portal> {
               ])
             : Teams(
                 key: ValueKey(page),
+                team: widget.team,
+                onSwitchTeam: () => unawaited(_switchTeam()),
                 profile: widget.profile,
                 section: page,
                 openLocal: () => _openPersonalWorkspace(context),
@@ -525,7 +670,7 @@ class _PortalState extends State<Portal> {
                 accountName: name,
                 isOwner: owner,
                 mode: mode,
-                onAppearanceChanged: (value) => setState(() => mode = value),
+                onAppearanceChanged: _setMode,
                 onAccountSettings: openSettings,
                 onSignOut: widget.logout,
                 onShare: () => Navigator.of(context).push(MaterialPageRoute(
@@ -545,13 +690,16 @@ class _PortalState extends State<Portal> {
 }
 
 class Teams extends StatefulWidget {
-  final VoidCallback openLocal;
+  final VoidCallback openLocal, onSwitchTeam;
+  final TeamPortalOption team;
   final int section;
   final ValueChanged<int>? onNavigate;
   final Map<String, dynamic> profile;
   const Teams({
     super.key,
     required this.openLocal,
+    required this.team,
+    required this.onSwitchTeam,
     required this.profile,
     this.section = 0,
     this.onNavigate,
@@ -563,17 +711,23 @@ class Teams extends StatefulWidget {
 class _TeamsState extends State<Teams> {
   late Future<Map<String, dynamic>> data;
   Future<Map<String, dynamic>> load() async {
-    final teams = await db.from('teams').select().order('name');
+    final team = await db.from('teams').select().eq('id', widget.team.id).maybeSingle();
     final members = await db
         .from('members')
         .select('team_id,permission')
-        .eq('user_id', widget.profile['id']);
+        .eq('user_id', widget.profile['id'])
+        .eq('team_id', widget.team.id);
+    if (team == null || (widget.profile['is_owner'] != true && members.isEmpty)) {
+      throw StateError('Team access has changed. Switch teams to return to your available portals.');
+    }
+    final teams = [team];
     final now = DateTime.now();
     final today =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     final services = await db
         .from('setlists')
         .select('id,name,service_date,team_id,song_ids')
+        .eq('team_id', widget.team.id)
         .gte('service_date', today)
         .order('service_date', ascending: true);
 
@@ -593,39 +747,7 @@ class _TeamsState extends State<Teams> {
       });
   }
 
-  Future<void> create() async {
-    final c = TextEditingController();
-    final name = await showDialog<String>(
-      context: context,
-      builder: (ctx) => CueDialog(
-        title: const Text('Create worship team'), icon: Icons.group_add_outlined,
-        content: TextField(
-          controller: c,
-          decoration: const InputDecoration(labelText: 'Team name'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, c.text.trim()),
-            child: const Text('Create'),
-          ),
-        ],
-      ),
-    );
-    c.dispose();
-    if (name == null || name.isEmpty) return;
-    try {
-      await db.rpc('create_team', params: {'team_name': name});
-      refresh();
-    } catch (e) {
-      if (mounted)
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
-    }
-  }
+  void create() => widget.onSwitchTeam();
 
   Future<void> go(Widget child) async {
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => child));
@@ -637,86 +759,27 @@ class _TeamsState extends State<Teams> {
       members.any((m) => m['team_id'] == t['id'] && m['permission'] == 'admin');
 
   Future<void> newService(List teams, List members) async {
-    final available = teams.where((t) => editable(t as Map, members)).toList();
-    if (available.isEmpty) return;
-    final Map? t = available.length == 1 ? available.first as Map
-      : await showDialog<Map>(context: context, builder: (ctx) => CueChoiceDialog(
-        title: const Text('Choose a team'), icon: Icons.groups_outlined,
-        children: [
-          for (final team in available)
-            CueChoiceTile(onTap: () => Navigator.pop(ctx, team), title: '${team['name']}', icon: Icons.groups_outlined),
-        ],
-      ));
-    if (t == null || !mounted) return;
-    await createTeamService(context, t['id'].toString());
+    if (teams.isEmpty || !editable(teams.single as Map, members)) return;
+    await createTeamService(context, widget.team.id);
     refresh();
   }
 
   bool editable(Map t, List members) =>
       widget.profile['is_owner'] == true ||
-      members.any(
-        (m) =>
-            m['team_id'] == t['id'] &&
-            ['admin', 'editor'].contains(m['permission']),
-      );
+      members.any((m) => m['team_id'] == t['id'] &&
+        ['admin', 'editor'].contains(m['permission']));
+
   Future<void> choose(List teams, List members, bool sets, {bool calendar = false}) async {
-    if (teams.isEmpty) {
-      await create();
-      return;
-    }
-    final Map? t = teams.length == 1
-        ? teams.first as Map
-        : await showDialog<Map>(
-            context: context,
-            builder: (ctx) => CueChoiceDialog(
-              title: const Text('Choose worship team'), icon: Icons.groups_outlined,
-              children: [
-                for (final team in teams)
-                  CueChoiceTile(
-                    onTap: () => Navigator.pop(ctx, team), title: '${team['name']}', icon: Icons.groups_outlined,
-                  ),
-              ],
-            ),
-          );
-    if (t == null || !mounted) return;
-    await go(
-      sets
-          ? TeamSetlists(
-              teamId: t['id'].toString(),
-              editable: editable(t, members),
-              initialCalendar: calendar,
-            )
-          : SharedLibrary(
-              teamId: t['id'].toString(),
-              editable: editable(t, members),
-            ),
-    );
+    if (teams.isEmpty) return;
+    final team = teams.single as Map;
+    await go(sets
+      ? TeamSetlists(teamId: widget.team.id, editable: editable(team, members), initialCalendar: calendar)
+      : SharedLibrary(teamId: widget.team.id, editable: editable(team, members)));
   }
 
-  Future<void> chooseScheduling(List teams,{bool inbox=false, bool personal=false}) async {
-    if (teams.isEmpty) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Join or create a worship team first.')),
-      );
-      return;
-    }
-    final Map? team = teams.length == 1
-        ? teams.first as Map
-        : await showDialog<Map>(
-            context: context,
-            builder: (ctx) => CueChoiceDialog(
-              title: const Text('Choose worship team'), icon: Icons.groups_outlined,
-              children: [
-                for (final t in teams)
-                  CueChoiceTile(
-                    onTap: () => Navigator.pop(ctx, t), title: '${t['name']}', icon: Icons.groups_outlined,
-                  ),
-              ],
-            ),
-          );
-    if (team != null && mounted) {
-      await go(TeamSchedulingPage(teamId: team['id'].toString(),openInbox:inbox,personalSchedule:personal));
-    }
+  Future<void> chooseScheduling(List teams, {bool inbox = false, bool personal = false}) async {
+    if (teams.isEmpty) return;
+    await go(TeamSchedulingPage(teamId: widget.team.id, openInbox: inbox, personalSchedule: personal));
   }
 
   Map? findTeam(List teams, dynamic id) {
@@ -745,6 +808,7 @@ class _TeamsState extends State<Teams> {
                 Text('${snapshot.error}', style: theme.textTheme.bodySmall),
                 const SizedBox(height: 12),
                 FilledButton.icon(onPressed: refresh, icon: const Icon(Icons.refresh), label: const Text('Try again')),
+                TextButton(onPressed: widget.onSwitchTeam, child: const Text('Switch team')),
                 TextButton(onPressed: widget.openLocal, child: const Text('Open personal roadmaps')),
               ])),
             ]);
@@ -861,18 +925,6 @@ class _TeamsState extends State<Teams> {
             const SizedBox(height: 10), action,
           ]));
         Widget serviceList(List rows) => group([for (final r in rows) serviceRow(r as Map)]);
-        Widget teamList() => teams.isEmpty
-          ? empty(Icons.groups_outlined, 'No worship teams', 'Create your first team to plan services together.',
-              TextButton.icon(onPressed: create, icon: const Icon(Icons.add), label: const Text('Create team')))
-          : group([
-              for (final t in teams)
-                WorkspaceAction(
-                  icon: Icons.groups_outlined,
-                  title: '${t['name']}',
-                  subtitle: editable(t, members) ? 'Manage songs and services' : 'View songs and services',
-                  onTap: () => go(TeamWorkspace(team: Map<String, dynamic>.from(t))),
-                ),
-            ]);
         Widget scheduleLinks() => group([
           WorkspaceAction(icon: Icons.event_available_outlined, title: 'Team scheduling',
             subtitle: 'Calendar, assignments and service readiness', onTap: () => chooseScheduling(teams)),
@@ -883,7 +935,6 @@ class _TeamsState extends State<Teams> {
           'Plan a service for your next gathering.',
           TextButton.icon(onPressed: () => choose(teams, members, true), icon: const Icon(Icons.arrow_forward), label: const Text('Open setlists')));
         final futureServices = services.skip(1).take(6).toList();
-        final adminTeams = teams.where((t) => administrator(t as Map, members)).toList();
         final canCreate = teams.any((t) => editable(t as Map, members));
         final agenda = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           WorkspaceHeading('Service agenda', action: TextButton(
@@ -895,19 +946,19 @@ class _TeamsState extends State<Teams> {
           else serviceList(futureServices),
         ]);
         final workspace = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          WorkspaceHeading('My worship teams', action: TextButton(
+          WorkspaceHeading('Team workspace', action: TextButton(
             onPressed: () => widget.onNavigate?.call(3),
-            child: const Text('All teams'),
+            child: const Text('People'),
           )),
           const SizedBox(height: 10),
           if (teams.isEmpty)
             empty(Icons.groups_outlined, 'No worship teams', 'Create a team to plan together.',
-              TextButton.icon(onPressed: create, icon: const Icon(Icons.add), label: const Text('New team')))
+              TextButton.icon(onPressed: create, icon: const Icon(Icons.swap_horiz), label: const Text('Switch team')))
           else group([
             for (final t in teams.take(4))
               WorkspaceAction(icon: Icons.groups_outlined, title: '${t['name']}',
                 subtitle: administrator(t, members) ? 'Team management' : 'Team workspace',
-                onTap: () => go(TeamWorkspace(team: Map<String, dynamic>.from(t), initialPeople: administrator(t, members)))),
+                onTap: () => go(TeamWorkspace(team: Map<String, dynamic>.from(t), initialPeople: true))),
           ]),
         ]);
         final withoutSongs = services.where((service) => songs(service as Map) == 0).toList();
@@ -981,11 +1032,11 @@ class _TeamsState extends State<Teams> {
                 const WorkspaceHeading('Scheduling'), const SizedBox(height: 10), scheduleLinks(),
               ],
               if (widget.section == 2) ...[
-                const WorkspaceHeading('Song libraries', large: true, subtitle: 'Open a team library or your personal arrangements.'),
+                const WorkspaceHeading('Songs', large: true, subtitle: widget.team.name),
                 const SizedBox(height: 22),
                 if (teams.isEmpty)
                   empty(Icons.library_music_outlined, 'No team libraries', 'Create a team to share arrangements.',
-                    TextButton(onPressed: create, child: const Text('Create team')))
+                    TextButton(onPressed: create, child: const Text('Switch team')))
                 else group([
                   for (final t in teams)
                     WorkspaceAction(icon: Icons.library_music_outlined, title: '${t['name']}',
@@ -996,21 +1047,17 @@ class _TeamsState extends State<Teams> {
                 group([WorkspaceAction(icon: Icons.edit_note, title: 'Personal roadmaps', subtitle: 'Private library on this device', onTap: widget.openLocal)]),
               ],
               if (widget.section == 3) ...[
-                WorkspaceHeading('Worship teams', large: true, subtitle: '${teams.length} teams',
-                  action: FilledButton.icon(onPressed: create, icon: const Icon(Icons.add), label: const Text('New team'))),
-                const SizedBox(height: 22),
-                teamList(),
-                if (adminTeams.isNotEmpty) ...[
-                  const SizedBox(height: 24),
-                  const WorkspaceHeading('Team management'),
-                  const SizedBox(height: 10),
-                  group([
-                    for (final t in adminTeams)
-                      WorkspaceAction(icon: Icons.admin_panel_settings_outlined, title: '${t['name']}',
-                        subtitle: 'Create accounts, add members and manage access',
-                        onTap: () => go(TeamWorkspace(team: Map<String, dynamic>.from(t), initialPeople: true))),
-                  ]),
-                ],
+                WorkspaceHeading('People', large: true, subtitle: widget.team.name),
+                const SizedBox(height: 18),
+                group([
+                  WorkspaceAction(
+                    icon: administrator(teams.single as Map, members)
+                        ? Icons.admin_panel_settings_outlined : Icons.groups_outlined,
+                    title: administrator(teams.single as Map, members) ? 'Team management' : 'Team members',
+                    subtitle: administrator(teams.single as Map, members)
+                        ? 'Create accounts, add members and manage access' : 'View members and instrument roles',
+                    onTap: () => go(TeamWorkspace(team: Map<String, dynamic>.from(teams.single as Map), initialPeople: true))),
+                ]),
               ],
               if (widget.section == 5) ...[
                 const WorkspaceHeading('Live worship', large: true, subtitle: 'Open a service to start or join its live session.'),

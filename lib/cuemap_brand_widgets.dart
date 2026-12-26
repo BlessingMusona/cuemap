@@ -121,9 +121,95 @@ class _CueWaveLoadingMarkState extends State<CueWaveLoadingMark>
   }
 }
 
+/// The app's one-time opening sequence: the logo arrives, the C makes a
+/// complete orbit, the sound-wave bars bounce, then the wordmark settles in.
+/// Slow network/auth startup continues with the normal loading mark afterward.
+class CueMapOpening extends StatefulWidget {
+  const CueMapOpening({super.key, required this.onComplete});
+  final VoidCallback onComplete;
+
+  @override
+  State<CueMapOpening> createState() => _CueMapOpeningState();
+}
+
+class _CueMapOpeningState extends State<CueMapOpening>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _motion = AnimationController(
+    vsync: this, duration: const Duration(milliseconds: 1250),
+  )..addStatusListener((status) {
+      if (status == AnimationStatus.completed) _complete();
+    });
+  bool _finished = false;
+  bool _started = false;
+
+  void _complete() {
+    if (!mounted || _finished) return;
+    _finished = true;
+    // Avoid updating an ancestor during dependency resolution or painting.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onComplete();
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _motion.value = 1;
+      _complete();
+    } else if (!_started && !_finished) {
+      _started = true;
+      _motion.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    _motion.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(child: SingleChildScrollView(
+      padding: const EdgeInsets.all(26),
+      child: Semantics(label: 'Opening CueMap Pro', liveRegion: true,
+        child: ExcludeSemantics(child: AnimatedBuilder(
+          animation: _motion,
+          builder: (context, _) {
+            final t = _motion.value;
+            final arrive = Curves.easeOutBack.transform((t / .38).clamp(0.0, 1.0).toDouble());
+            final orbit = Curves.easeInOutCubic.transform(((t - .12) / .68).clamp(0.0, 1.0).toDouble());
+            final reveal = Curves.easeOutCubic.transform(((t - .38) / .52).clamp(0.0, 1.0).toDouble());
+            return Column(mainAxisSize: MainAxisSize.min, children: [
+              Transform.scale(scale: .64 + .36 * arrive,
+                child: CustomPaint(
+                  key: const ValueKey('cuemap-opening-mark'),
+                  size: const Size.square(136),
+                  painter: _CueWaveLoadingPainter(
+                    AlwaysStoppedAnimation(orbit), pulse: t),
+                )),
+              const SizedBox(height: 24),
+              Opacity(opacity: reveal, child: Transform.translate(
+                offset: Offset(0, 14 * (1 - reveal)),
+                child: CueMapWordmark(
+                  style: theme.textTheme.headlineMedium?.copyWith(fontSize: 34, fontWeight: FontWeight.w800),
+                  textAlign: TextAlign.center,
+                ),
+              )),
+            ]);
+          },
+        )),
+      ),
+    ));
+  }
+}
+
 class _CueWaveLoadingPainter extends CustomPainter {
-  _CueWaveLoadingPainter(this.rotation) : super(repaint: rotation);
+  _CueWaveLoadingPainter(this.rotation, {this.pulse}) : super(repaint: rotation);
   final Animation<double> rotation;
+  final double? pulse;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -149,19 +235,26 @@ class _CueWaveLoadingPainter extends CustomPainter {
     canvas.restore();
     final wavePaint = Paint()..color = cueWaveAmber;
     // The five original logo bars, in the original 160x160 design coordinates.
-    for (final bar in const [
+    final bars = const [
       Rect.fromLTWH(52, 69, 8, 22),
       Rect.fromLTWH(66, 58, 8, 44),
       Rect.fromLTWH(80, 47, 8, 66),
       Rect.fromLTWH(94, 60, 8, 40),
       Rect.fromLTWH(108, 70, 8, 20),
-    ]) {
-      canvas.drawRRect(RRect.fromRectAndRadius(bar, const Radius.circular(4)), wavePaint);
+    ];
+    for (var i = 0; i < bars.length; i++) {
+      final bar = bars[i];
+      final t = pulse;
+      // The pulse returns to the exact original logo geometry at both ends.
+      final scale = t == null ? 1.0
+          : 1 + .27 * math.sin(math.pi * t) * math.sin(6 * math.pi * t - i * .85);
+      final rect = Rect.fromCenter(center: bar.center, width: bar.width, height: bar.height * scale);
+      canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(4)), wavePaint);
     }
     canvas.restore();
   }
 
   @override
   bool shouldRepaint(covariant _CueWaveLoadingPainter oldDelegate) =>
-      oldDelegate.rotation != rotation;
+      oldDelegate.rotation != rotation || oldDelegate.pulse != pulse;
 }

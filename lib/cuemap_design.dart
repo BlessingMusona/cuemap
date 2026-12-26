@@ -44,9 +44,10 @@ class WorkspaceShellScope extends InheritedWidget {
 }
 
 class WorkspaceShell extends StatefulWidget {
-  const WorkspaceShell({super.key, required this.sidebar, required this.child});
+  const WorkspaceShell({super.key, required this.sidebar, required this.child, this.header});
   final Widget Function(double width) sidebar;
   final Widget child;
+  final Widget? header;
 
   @override
   State<WorkspaceShell> createState() => _WorkspaceShellState();
@@ -68,16 +69,24 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
 
   Widget _buildShell(BuildContext context) => LayoutBuilder(builder: (context, box) {
     final desktop = box.maxWidth >= workspaceDesktopWidth;
+    final header = widget.header;
+    final routeContent = LayoutBuilder(builder: (context, content) {
+      final media = MediaQuery.of(context);
+      final available = header == null ? media : media.removePadding(removeTop: true);
+      return MediaQuery(
+        // Routes and dialogs measure the available workspace, not the entire window.
+        data: available.copyWith(size: Size(content.maxWidth, content.maxHeight)),
+        child: WorkspaceShellScope(hasSidebar: desktop, child: widget.child),
+      );
+    });
     return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       if (desktop) widget.sidebar(box.maxWidth >= workspaceExpandedSidebarWidth ? 224 : 188),
       Expanded(
         key: const ValueKey('workspace-shell-content'),
-        child: LayoutBuilder(builder: (context, content) => MediaQuery(
-          // Routes and dialogs measure the available workspace, not the
-          // entire window. Collapsing only changes constraints, not routes.
-          data: MediaQuery.of(context).copyWith(size: Size(content.maxWidth, content.maxHeight)),
-          child: WorkspaceShellScope(hasSidebar: desktop, child: widget.child),
-        )),
+        child: header == null ? routeContent : Column(children: [
+          SafeArea(bottom: false, child: header),
+          Expanded(child: routeContent),
+        ]),
       ),
     ]);
   });
