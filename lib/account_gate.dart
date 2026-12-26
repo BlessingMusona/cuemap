@@ -3,14 +3,17 @@ import 'cuemap_design.dart';
 import 'app_info.dart';
 import 'owner_studio.dart';
 export 'owner_studio.dart' show OwnerStudio;
-import 'home_dashboard.dart';
-import 'service_flow.dart';
+import 'home_schedule.dart';
+import 'schedule_data.dart';
+import 'schedule_repository.dart';
+import 'service_plan.dart' show parseServiceDate;
 export 'cuemap_theme.dart' show portalTheme;
 
 import 'dart:async';
 
 import 'team_workspace.dart';
 import 'team_portal_picker.dart';
+import 'last_team_portal.dart';
 import 'shared_library.dart';
 import 'setlists.dart';
 import 'scheduling.dart';
@@ -348,9 +351,36 @@ class TeamPortalEntry extends StatefulWidget {
 
 class _TeamPortalEntryState extends State<TeamPortalEntry> {
   TeamPortalOption? _selected;
+  bool _restoring = true;
   ThemeMode _mode = ThemeMode.system;
 
   String get _user => widget.profile['id'].toString();
+
+  @override
+  void initState() {
+    super.initState();
+    // Restore only on entry into this approved account, never when the user
+    // deliberately opens the team switcher.
+    unawaited(_restoreTeam());
+  }
+
+  Future<void> _restoreTeam() async {
+    final user = _user;
+    final team = await restoreLastTeamPortal(userId: user, load: _load);
+    if (!mounted || _user != user || db.auth.currentUser?.id != user) return;
+    setState(() {
+      _selected = team;
+      _restoring = false;
+    });
+  }
+
+  void _selectTeam(TeamPortalOption team) {
+    final user = _user;
+    if (!mounted || db.auth.currentUser?.id != user) return;
+    // The picker has already revalidated access, including for new teams.
+    unawaited(rememberLastTeamPortal(userId: user, teamId: team.id));
+    setState(() => _selected = team);
+  }
 
   Future<List<TeamPortalOption>> _load() async {
     final teams = await db.from('teams').select('id,name,creator').order('name');
@@ -381,7 +411,9 @@ class _TeamPortalEntryState extends State<TeamPortalEntry> {
     return MaterialApp(
       title: cueMapAppName, debugShowCheckedModeBanner: false,
       theme: portalTheme(), darkTheme: portalTheme(Brightness.dark), themeMode: _mode,
-      home: Builder(builder: (context) {
+      home: _restoring
+        ? const Scaffold(body: CueMapLoading(label: 'Opening your team portal', size: 104))
+        : Builder(builder: (context) {
         Future<void> push(Widget screen) async {
           await Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
           if (mounted) setState(() {});
@@ -390,7 +422,7 @@ class _TeamPortalEntryState extends State<TeamPortalEntry> {
           key: ValueKey('directory:$_user'),
           name: '${widget.profile['display_name'] ?? 'Account'}', userId: _user,
           load: _load, createTeam: _create,
-          onSelect: (team) => setState(() => _selected = team),
+          onSelect: _selectTeam,
           onSignOut: widget.logout,
           onPersonal: () => openPersonalRoadmapsRoute(context,
             (back) => widget.workspace(_user, back)),
@@ -549,6 +581,7 @@ class _PortalState extends State<Portal> {
       navigatorKey: _navigatorKey,
       navigatorObservers: [_routes],
       builder: (context, child) => WorkspaceShell(
+        integrateHomeHeader: page == 0 && _routes.rootPageVisible,
         header: _ownerOpening ? const SizedBox.shrink() : Stack(children: [
           ActiveTeamHeader(team: widget.team,
             onSwitch: () => unawaited(_switchTeam()), blocked: _routes.top is PopupRoute<dynamic>),
@@ -680,6 +713,8 @@ class _PortalState extends State<Portal> {
                 sectionIcon: sections[page].icon,
                 appName: cueMapAppName,
                 desktop: desktop,
+                activeTeamName: page == 0 ? widget.team.name : null,
+                onSwitchTeam: () => unawaited(_switchTeam()),
                 accountName: name,
                 isOwner: owner,
                 mode: mode,
@@ -744,7 +779,23 @@ class _TeamsState extends State<Teams> {
         .gte('service_date', today)
         .order('service_date', ascending: true);
 
-    return {'teams': teams, 'members': members, 'services': services};
+    var assignments = <ScheduleAssignment>[];
+    var assignmentsUnavailable = false;
+    if (widget.section == 0) {
+      try {
+        assignments = await ScheduleRepository(db).loadMyAssignments(widget.team.id);
+      } catch (_) {
+        // The home screen reports an assignment error rather than an empty feed.
+        assignmentsUnavailable = true;
+      }
+    }
+    if (db.auth.currentUser?.id != widget.profile['id']) {
+      throw StateError('Your session changed.');
+    }
+    return {
+      'teams': teams, 'members': members, 'services': services,
+      'assignments': assignments, 'assignmentsUnavailable': assignmentsUnavailable,
+    };
   }
 
   @override
@@ -770,12 +821,6 @@ class _TeamsState extends State<Teams> {
   bool administrator(Map t, List members) =>
       widget.profile['is_owner'] == true ||
       members.any((m) => m['team_id'] == t['id'] && m['permission'] == 'admin');
-
-  Future<void> newService(List teams, List members) async {
-    if (teams.isEmpty || !editable(teams.single as Map, members)) return;
-    await createTeamService(context, widget.team.id);
-    refresh();
-  }
 
   bool editable(Map t, List members) =>
       widget.profile['is_owner'] == true ||
@@ -810,7 +855,7 @@ class _TeamsState extends State<Teams> {
     return FutureBuilder<Map<String, dynamic>>(
       future: data,
       builder: (context, snapshot) {
-        final d = snapshot.data;
+        final d = snapshot.hasError ? null : snapshot.data;
         if (d == null) {
           if (snapshot.hasError) {
             return WorkspacePage(children: [
@@ -860,66 +905,6 @@ class _TeamsState extends State<Teams> {
             onTap: findTeam(teams, service['team_id']) == null ? null : () => openService(service),
           );
         }
-        Widget nextService(Map service) {
-          final date = DateTime.tryParse('${service['service_date']}');
-          final t = findTeam(teams, service['team_id']);
-          final now = DateTime.now();
-          final days = date == null ? null : DateTime.utc(date.year, date.month, date.day)
-              .difference(DateTime.utc(now.year, now.month, now.day)).inDays;
-          final timing = days == null ? 'Date unavailable' : days == 0 ? 'Today'
-              : days == 1 ? 'Tomorrow' : 'In $days days';
-          return WorkspacePanel(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Row(children: [
-              Expanded(child: Text('Next service', style: theme.textTheme.labelLarge?.copyWith(color: colors.primary))),
-              Text(timing, style: theme.textTheme.labelLarge?.copyWith(color: colors.onSurfaceVariant)),
-            ]),
-            const SizedBox(height: 16),
-            Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-              Container(width: 60, height: 68, alignment: Alignment.center,
-                decoration: BoxDecoration(color: colors.primaryContainer, borderRadius: BorderRadius.circular(10)),
-                child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  Text(date == null ? '—' : const ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][date.month - 1].toUpperCase(),
-                    style: theme.textTheme.labelSmall?.copyWith(color: colors.onPrimaryContainer)),
-                  Text(date == null ? '—' : '${date.day}', style: theme.textTheme.headlineMedium?.copyWith(color: colors.onPrimaryContainer)),
-                ]),
-              ),
-              const SizedBox(width: 16),
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('${service['name']}', style: theme.textTheme.headlineSmall, maxLines: 3, overflow: TextOverflow.ellipsis),
-                const SizedBox(height: 5),
-                Text(teamName(service), style: theme.textTheme.titleMedium),
-                const SizedBox(height: 4),
-                Text(date == null ? 'Date unavailable' : local.formatFullDate(date),
-                  style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant)),
-              ])),
-            ]),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(color: colors.surfaceContainerHighest, borderRadius: BorderRadius.circular(8)),
-              child: Row(children: [
-                Icon(Icons.library_music_outlined, color: colors.primary),
-                const SizedBox(width: 10),
-                Expanded(child: Text(songs(service) == 0
-                    ? 'No songs have been added to this service.'
-                    : '${songCount(service)} in the planned setlist.',
-                    style: theme.textTheme.bodyMedium)),
-              ]),
-            ),
-            const Divider(height: 20),
-            Wrap(spacing: 10, runSpacing: 8, children: [
-              FilledButton.icon(onPressed: t == null ? null : () => openService(service),
-                icon: const Icon(Icons.arrow_forward, size: 18), label: const Text('Open service')),
-              OutlinedButton.icon(onPressed: t == null ? null : () => go(ServiceSchedulingPage(
-                teamId: t['id'].toString(), serviceId: service['id'].toString())),
-                icon: const Icon(Icons.groups_outlined, size: 18), label: const Text('Team schedule')),
-              OutlinedButton.icon(onPressed: t == null ? null : () => go(ServiceFlowPage(
-                teamId: t['id'].toString(), serviceId: service['id'].toString(), editable: editable(t, members))),
-                icon: const Icon(Icons.view_agenda_outlined, size: 18), label: const Text('Service flow')),
-            ]),
-          ]));
-        }
-
         Widget group(List<Widget> rows) => WorkspacePanel(
           padding: const EdgeInsets.all(4),
           child: Column(children: [
@@ -947,79 +932,37 @@ class _TeamsState extends State<Teams> {
         Widget noServices() => empty(Icons.event_outlined, 'No upcoming services',
           'Plan a service for your next gathering.',
           TextButton.icon(onPressed: () => choose(teams, members, true), icon: const Icon(Icons.arrow_forward), label: const Text('Open setlists')));
-        final futureServices = services.skip(1).take(6).toList();
-        final canCreate = teams.any((t) => editable(t as Map, members));
-        final agenda = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          WorkspaceHeading('Service agenda', action: TextButton(
-            onPressed: () => widget.onNavigate?.call(1),
-            child: const Text('All services'))),
-          const SizedBox(height: 10),
-          if (futureServices.isEmpty)
-            WorkspacePanel(child: Text('No additional upcoming services.', style: theme.textTheme.bodyMedium))
-          else serviceList(futureServices),
-        ]);
-        final workspace = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          WorkspaceHeading('Team workspace', action: TextButton(
-            onPressed: () => widget.onNavigate?.call(3),
-            child: const Text('People'),
-          )),
-          const SizedBox(height: 10),
-          if (teams.isEmpty)
-            empty(Icons.groups_outlined, 'No worship teams', 'Create a team to plan together.',
-              TextButton.icon(onPressed: create, icon: const Icon(Icons.swap_horiz), label: const Text('Switch team')))
-          else group([
-            for (final t in teams.take(4))
-              WorkspaceAction(icon: Icons.groups_outlined, title: '${t['name']}',
-                subtitle: administrator(t, members) ? 'Team management' : 'Team workspace',
-                onTap: () => go(TeamWorkspace(team: Map<String, dynamic>.from(t), initialPeople: true))),
-          ]),
-        ]);
-        final withoutSongs = services.where((service) => songs(service as Map) == 0).toList();
-        final attention = withoutSongs.isEmpty ? null : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const WorkspaceHeading('Setlist preparation'),
-          const SizedBox(height: 10),
-          WorkspacePanel(padding: const EdgeInsets.all(4),
-            child: WorkspaceAction(icon: Icons.playlist_add_outlined,
-              title: '${withoutSongs.length} ${withoutSongs.length == 1 ? 'service' : 'services'} without songs',
-              subtitle: 'Review the next unplanned setlist',
-              onTap: findTeam(teams, withoutSongs.first['team_id']) == null
-                  ? null : () => openService(withoutSongs.first as Map),
-            )),
-        ]);
-        final calendarServices = <DashboardCalendarService>[];
-        for (final record in services) {
-          final service = record as Map;
-          final date = DateTime.tryParse('${service['service_date']}');
-          if (date == null) continue;
-          calendarServices.add(DashboardCalendarService(
-            name: '${service['name']}', team: teamName(service), date: date,
-            onOpen: findTeam(teams, service['team_id']) == null ? null : () => openService(service),
-          ));
-        }
-        final displayName = '${widget.profile['display_name'] ?? ''}'.trim();
-        final firstName = displayName.isEmpty ? '' : displayName.split(RegExp(r'\s+')).first;
-
         if (widget.section == 0) {
+          final dashboardServices = services.map((record) {
+            final service = record as Map;
+            return HomeService(
+              id: service['id'].toString(),
+              name: '${service['name']}',
+              date: parseServiceDate(service['service_date']),
+            );
+          }).toList();
           return RefreshIndicator(
             onRefresh: () async { refresh(); try { await data; } catch (_) { /* FutureBuilder displays the error. */ } },
-            child: HomeDashboard(
-              status: snapshot.hasError
-                  ? Text('Refresh failed. Showing previously loaded data.', style: TextStyle(color: colors.error))
-                  : snapshot.connectionState == ConnectionState.waiting ? const LinearProgressIndicator() : null,
-              heading: WorkspaceHeading(firstName.isEmpty ? 'Your workspace' : 'Welcome back, $firstName',
-                large: true, subtitle: local.formatFullDate(DateTime.now()),
-                action: canCreate ? FilledButton.icon(onPressed: () => newService(teams, members),
-                  icon: const Icon(Icons.add, size: 18), label: const Text('New service')) : null),
-              nextService: services.isEmpty
-                  ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                      const WorkspaceHeading('Next service'), const SizedBox(height: 10), noServices(),
-                    ])
-                  : nextService(services.first as Map),
-              agenda: agenda,
-              attention: attention,
-              calendar: DashboardCalendar(today: DateTime.now(), services: calendarServices,
-                onOpenCalendar: teams.isEmpty ? null : () => choose(teams, members, true, calendar: true)),
-              teams: workspace,
+            child: HomeSchedule(
+              key: ValueKey('home-schedule:${widget.team.id}:${widget.profile['id']}'),
+              now: DateTime.now(),
+              userId: widget.profile['id'].toString(),
+              services: dashboardServices,
+              assignments: d['assignments'] as List<ScheduleAssignment>,
+              assignmentsUnavailable: d['assignmentsUnavailable'] == true,
+              refreshing: snapshot.connectionState == ConnectionState.waiting,
+              onOpenAssignment: (id) async {
+                // Home and Services both open the same authorized setlist.
+                for (final service in services) {
+                  if (service['id'].toString() == id) {
+                    await openService(service as Map);
+                    return;
+                  }
+                }
+              },
+              onCalendar: () => choose(teams, members, true, calendar: true),
+              onMySchedule: () => chooseScheduling(teams, personal: true),
+              onRetry: refresh,
             ),
           );
         }
@@ -1029,8 +972,6 @@ class _TeamsState extends State<Teams> {
             physics: const AlwaysScrollableScrollPhysics(),
             children: [
               if (snapshot.connectionState == ConnectionState.waiting) const LinearProgressIndicator(),
-              if (snapshot.hasError)
-                Text('Refresh failed. Showing previously loaded data.', style: TextStyle(color: colors.error)),
               if (widget.section == 1) ...[
                 WorkspaceHeading('Services', large: true, subtitle: '${services.length} upcoming',
                   action: Wrap(spacing: 8, runSpacing: 8, children: [

@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'section_types.dart';
+
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -66,6 +68,7 @@ Future<Uint8List> buildServicePacket({
   ));
   for (var i = 0; i < songs.length; i++) {
     final song = songs[i];
+    final labels = {...abbreviations, ...roadmapSectionLabels(song)};
     final sections = ((song['sections'] as List?) ?? []).whereType<Map>();
     doc.addPage(pw.MultiPage(
       pageFormat: PdfPageFormat.letter,
@@ -102,7 +105,7 @@ Future<Uint8List> buildServicePacket({
                   height: 29,
                   alignment: pw.Alignment.center,
                   decoration: pw.BoxDecoration(shape: pw.BoxShape.circle, border: pw.Border.all()),
-                  child: pw.Text(abbreviations['${section['type']}'] ?? '${section['type']}', style: const pw.TextStyle(fontSize: 9)),
+                  child: pw.Text(sectionAbbreviation('${section['type']}', labels), style: const pw.TextStyle(fontSize: 9)),
                 ),
                 pw.SizedBox(width: 7),
                 if ((section['cue'] ?? '').toString().isNotEmpty ||

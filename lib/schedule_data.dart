@@ -248,3 +248,64 @@ String readinessLabel(List<RoleCoverage> coverage) {
   final filled=coverage.fold<int>(0,(sum,r)=>sum+r.filled);
   return filled==required?'All $required ${required==1?'position':'positions'} filled':'$filled of $required positions filled';
 }
+
+
+/// A roster groups a person's independent role assignments without merging
+/// their responses or losing the assignment IDs used by existing RPCs.
+class ServicePersonRoles {
+  const ServicePersonRoles(this.userId, this.assignments);
+  final String userId;
+  final List<ScheduleAssignment> assignments;
+}
+
+List<ServicePersonRoles> servicePeople(ScheduleData data, String serviceId) {
+  final byMember = <String, List<ScheduleAssignment>>{};
+  for (final assignment in data.forService(serviceId)) {
+    byMember.putIfAbsent(assignment.userId, () => []).add(assignment);
+  }
+  return [
+    for (final entry in byMember.entries)
+      ServicePersonRoles(entry.key, List.unmodifiable(entry.value)),
+  ]..sort((a, b) {
+    final name = data.memberName(a.userId).toLowerCase()
+        .compareTo(data.memberName(b.userId).toLowerCase());
+    return name == 0 ? a.userId.compareTo(b.userId) : name;
+  });
+}
+
+List<String> serviceRolesFor(ScheduleMember member) => {
+  ...scheduleRoles,
+  ...member.instruments.map((role) => role.trim())
+      .where((role) => role.isNotEmpty && role.length <= 80),
+}.toList();
+
+/// Since the deployed database already supports one role per assignment,
+/// report every successful and failed operation instead of implying that a
+/// series of independent RPCs is an atomic transaction.
+class ServiceRoleBatchResult {
+  const ServiceRoleBatchResult(this.added, this.failed);
+  final List<String> added;
+  final Map<String, String> failed;
+  bool get complete => failed.isEmpty;
+}
+
+Future<ServiceRoleBatchResult> submitServiceRoles(
+  Iterable<String> roles,
+  Future<void> Function(String role) submit,
+) async {
+  final normalized = roles.map((role) => role.trim()).toSet().toList();
+  if (normalized.isEmpty || normalized.any((role) => role.isEmpty || role.length > 80)) {
+    throw ArgumentError('Choose at least one valid service role.');
+  }
+  final added = <String>[];
+  final failed = <String, String>{};
+  for (final role in normalized) {
+    try {
+      await submit(role);
+      added.add(role);
+    } catch (error) {
+      failed[role] = error.toString();
+    }
+  }
+  return ServiceRoleBatchResult(List.unmodifiable(added), Map.unmodifiable(failed));
+}

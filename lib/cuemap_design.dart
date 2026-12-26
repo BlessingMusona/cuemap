@@ -44,10 +44,12 @@ class WorkspaceShellScope extends InheritedWidget {
 }
 
 class WorkspaceShell extends StatefulWidget {
-  const WorkspaceShell({super.key, required this.sidebar, required this.child, this.header});
+  const WorkspaceShell({super.key, required this.sidebar, required this.child, this.header,
+    this.integrateHomeHeader = false});
   final Widget Function(double width) sidebar;
   final Widget child;
   final Widget? header;
+  final bool integrateHomeHeader;
 
   @override
   State<WorkspaceShell> createState() => _WorkspaceShellState();
@@ -69,7 +71,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
 
   Widget _buildShell(BuildContext context) => LayoutBuilder(builder: (context, box) {
     final desktop = box.maxWidth >= workspaceDesktopWidth;
-    final header = widget.header;
+    final header = widget.integrateHomeHeader ? null : widget.header;
     final routeContent = LayoutBuilder(builder: (context, content) {
       final media = MediaQuery.of(context);
       final available = header == null ? media : media.removePadding(removeTop: true);
@@ -83,9 +85,11 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
       if (desktop) widget.sidebar(box.maxWidth >= workspaceExpandedSidebarWidth ? 224 : 188),
       Expanded(
         key: const ValueKey('workspace-shell-content'),
-        child: header == null ? routeContent : Column(children: [
-          SafeArea(bottom: false, child: header),
-          Expanded(child: routeContent),
+        // Keep the Navigator in the same keyed subtree when the mobile
+        // home header integrates or a nested route restores the team bar.
+        child: Column(children: [
+          if (header != null) SafeArea(bottom: false, child: header),
+          Expanded(key: const ValueKey('workspace-route-content'), child: routeContent),
         ]),
       ),
     ]);
@@ -98,10 +102,13 @@ class WorkspaceRouteTracker extends NavigatorObserver {
   WorkspaceRouteTracker({this.onChanged});
   final VoidCallback? onChanged;
   Route<dynamic>? top;
+  PageRoute<dynamic>? _visiblePage;
+  bool get rootPageVisible => _visiblePage == null || _visiblePage!.isFirst;
 
   @override
   void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
     top = topRoute;
+    if (topRoute is PageRoute<dynamic>) _visiblePage = topRoute;
     onChanged?.call();
   }
 
@@ -324,9 +331,14 @@ class WorkspaceTopBar extends StatelessWidget implements PreferredSizeWidget {
     required this.onAccountSettings,
     required this.onSignOut,
     required this.onShare,
+    this.activeTeamName,
+    this.onSwitchTeam,
   });
 
   final String title, appName, accountName;
+  final String? activeTeamName;
+  final VoidCallback? onSwitchTeam;
+  bool get _integratedHome => activeTeamName != null;
   final IconData sectionIcon;
   final bool desktop, isOwner;
   final ThemeMode mode;
@@ -334,7 +346,7 @@ class WorkspaceTopBar extends StatelessWidget implements PreferredSizeWidget {
   final VoidCallback onAccountSettings, onSignOut, onShare;
 
   @override
-  Size get preferredSize => Size.fromHeight(desktop ? 60 : 56);
+  Size get preferredSize => Size.fromHeight(_integratedHome && !desktop ? 70 : desktop ? 60 : 56);
 
   @override
   Widget build(BuildContext context) {
@@ -349,8 +361,55 @@ class WorkspaceTopBar extends StatelessWidget implements PreferredSizeWidget {
     return AppBar(
       toolbarHeight: preferredSize.height,
       automaticallyImplyLeading: false,
-      titleSpacing: desktop ? 20 : 10,
-      title: Row(children: [
+      titleSpacing: desktop ? 20 : _integratedHome ? 18 : 10,
+      title: _integratedHome && desktop ? Row(children: [
+        Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleMedium)),
+        const SizedBox(width: 12),
+        Flexible(child: Align(alignment: AlignmentDirectional.centerEnd,
+          child: Tooltip(message: 'Switch team', child: InkWell(
+            key: const ValueKey('switch-team-portal'),
+            onTap: onSwitchTeam,
+            borderRadius: BorderRadius.circular(6),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Flexible(child: Text(activeTeamName!, key: const ValueKey('active-team-name'),
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant))),
+                const SizedBox(width: 4),
+                Icon(Icons.keyboard_arrow_down, size: 18, color: colors.primary),
+              ]),
+            ),
+          )),
+        )),
+      ]) : _integratedHome ? Row(children: [
+        if (desktop) WorkspaceGlyph(sectionIcon) else const CueWaveLogo(size: 42),
+        const SizedBox(width: 11),
+        Expanded(child: Tooltip(message: 'Switch team', child: InkWell(
+          key: const ValueKey('switch-team-portal'),
+          onTap: onSwitchTeam,
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              if (desktop)
+                Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700))
+              else
+                CueMapWordmark(style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 2),
+              Row(children: [
+                Flexible(child: Text(activeTeamName!, key: const ValueKey('active-team-name'),
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium?.copyWith(color: colors.onSurfaceVariant))),
+                const SizedBox(width: 3),
+                Icon(Icons.keyboard_arrow_down_rounded, color: colors.primary, size: 18),
+              ]),
+            ]),
+          ),
+        ))),
+      ]) : Row(children: [
         if (desktop)
           WorkspaceGlyph(sectionIcon)
         else
@@ -363,6 +422,7 @@ class WorkspaceTopBar extends StatelessWidget implements PreferredSizeWidget {
       ]),
       shape: Border(bottom: BorderSide(color: colors.outlineVariant)),
       actions: [
+        if (!_integratedHome) ...[
         if (showShareLabel)
           TextButton.icon(onPressed: onShare, icon: const Icon(Icons.share_outlined, size: 19),
             label: const Text('Share app'))
@@ -383,6 +443,7 @@ class WorkspaceTopBar extends StatelessWidget implements PreferredSizeWidget {
                 })),
           ],
         ),
+        ],
         if (showName)
           SizedBox(height: 32, child: VerticalDivider(width: 22, color: colors.outlineVariant)),
         PopupMenuButton<_WorkspaceAccountAction>(
@@ -412,7 +473,7 @@ class WorkspaceTopBar extends StatelessWidget implements PreferredSizeWidget {
             margin: const EdgeInsets.symmetric(horizontal: 3),
             padding: EdgeInsets.symmetric(horizontal: showName ? 10 : 5, vertical: 6),
             decoration: BoxDecoration(
-              border: showName ? Border.all(color: colors.outlineVariant) : null,
+              border: showName && !_integratedHome ? Border.all(color: colors.outlineVariant) : null,
               borderRadius: BorderRadius.circular(12),
             ),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -425,7 +486,7 @@ class WorkspaceTopBar extends StatelessWidget implements PreferredSizeWidget {
                   constraints: const BoxConstraints(maxWidth: 142),
                   child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelLarge),
-                    if (isOwner)
+                    if (isOwner && !_integratedHome)
                       Row(mainAxisSize: MainAxisSize.min, children: [
                         Icon(Icons.workspace_premium, size: 13, color: colors.primary),
                         const SizedBox(width: 3),

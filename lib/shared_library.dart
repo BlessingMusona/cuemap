@@ -47,8 +47,10 @@ class _SharedLibraryState extends State<SharedLibrary> {
     ...Map<String, dynamic>.from(row['data'] as Map),
   };
   Future<void> open([Map<String, dynamic>? row, bool duplicate = false]) async {
+    final userId = db.auth.currentUser?.id;
+    if (userId == null) return;
     final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
+    if (!mounted || db.auth.currentUser?.id != userId) return;
     final data = row == null
         ? newSong()
         : Map<String, dynamic>.from(jsonDecode(jsonEncode(song(row))) as Map);
@@ -63,13 +65,13 @@ class _SharedLibraryState extends State<SharedLibrary> {
       MaterialPageRoute(
         builder: (_) => CueMap(
           prefs,
-          userId: db.auth.currentUser!.id,
+          userId: userId,
           sharedSong: data,
           roadmapId: roadmapId,
           sharedEditable: widget.editable,
           onSharedSave: (value) async {
-            if (!widget.editable) {
-              throw StateError('View only');
+            if (!widget.editable || db.auth.currentUser?.id != userId) {
+              throw StateError('Your session or editing access has changed.');
             }
 
             if (saving) {
@@ -80,6 +82,7 @@ class _SharedLibraryState extends State<SharedLibrary> {
 
             try {
               if (roadmapId != null) {
+                if (revision == null) throw StateError('Roadmap revision unavailable. Reopen the arrangement.');
                 final changed = await db
                     .from('roadmaps')
                     .update({'data': value})
@@ -107,7 +110,6 @@ class _SharedLibraryState extends State<SharedLibrary> {
                 revision = created['revision'];
               }
 
-              refresh();
               return roadmapId!;
             } finally {
               saving = false;

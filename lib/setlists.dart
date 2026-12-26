@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'cloud_autosave.dart';
 
 import 'package:flutter/material.dart';
 
@@ -472,7 +473,13 @@ class _SetlistEditorState extends State<_SetlistEditor> {
   bool _working = false;
   bool _leaveDialog = false;
   bool _allowPop = false;
-  bool _mobileDetails = true;
+  bool _autoRequested = false;
+  late final String? _sessionUser;
+  late final CloudAutosave _cloudSave = CloudAutosave(
+    needsSave: () => mounted && widget.editable &&
+        (_dirty || _id == null) && _plan.name.isNotEmpty,
+    write: _saveOnce,
+  );
   String? _saveError;
 
   bool get _busy => _saving || _working;
@@ -495,13 +502,14 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     _queue = ServiceQueue(initial.songIds);
     _baseline = initial;
     _id = widget.row?['id']?.toString();
-    _mobileDetails = _id == null;
+    _sessionUser = db.auth.currentUser?.id;
     _revision = widget.row?['revision'];
     _library = _index(widget.songs);
   }
 
   @override
   void dispose() {
+    _cloudSave.dispose();
     _name.dispose();
     super.dispose();
   }
@@ -521,24 +529,37 @@ class _SetlistEditorState extends State<_SetlistEditor> {
   }
 
   void _changed(VoidCallback update) {
-    if (!widget.editable || _busy || !mounted) return;
+    if (!widget.editable || _working || !mounted) return;
     setState(() {
       update();
       if (!_dirty) _saveError = null;
     });
+    _autoRequested = true;
+    _cloudSave.schedule();
   }
 
   Future<bool> _save() async {
-    if (_busy || !widget.editable) return false;
+    if (!mounted || !widget.editable || _working) return false;
+    if (_plan.name.isEmpty) {
+      _message('Enter a service name first.');
+      return false;
+    }
+    return _cloudSave.flush();
+  }
+
+  Future<bool> _saveOnce() async {
+    if (!mounted || !widget.editable) return false;
     final plan = _plan;
     if (plan.name.isEmpty) {
       _message('Enter a service name first.');
       return false;
     }
     if (_id != null && !_dirty) return true;
-    FocusManager.instance.primaryFocus?.unfocus();
     setState(() { _saving = true; _saveError = null; });
     try {
+      if (_sessionUser == null || db.auth.currentUser?.id != _sessionUser) {
+        throw StateError('Your session has changed.');
+      }
       final values = plan.toValues();
       final Map<String, dynamic> result;
       if (_id == null) {
@@ -547,6 +568,7 @@ class _SetlistEditorState extends State<_SetlistEditor> {
             .select('id,revision')
             .single();
       } else {
+        if (_revision == null) throw StateError('Service revision unavailable. Reopen the service.');
         final changed = await db.from('setlists')
             .update(values)
             .eq('id', _id!)
@@ -564,7 +586,6 @@ class _SetlistEditorState extends State<_SetlistEditor> {
         _revision = result['revision'];
         _baseline = plan;
       });
-      _message('Service saved to team.');
       return true;
     } catch (e) {
       if (mounted) setState(() => _saveError = '$e');
@@ -591,28 +612,43 @@ class _SetlistEditorState extends State<_SetlistEditor> {
   }
 
   Future<void> _leave() async {
-    if (!mounted || _busy || _leaveDialog) return;
-    if (!_dirty) {
+    if (!mounted || _working || _leaveDialog) return;
+    if (!_dirty && !_saving) {
       Navigator.of(context).pop();
       return;
     }
     _leaveDialog = true;
-    final choice = await showDialog<String>(
-      context: context,
-      builder: (ctx) => CueDialog(
-        title: const Text('Unsaved service changes'), icon: Icons.edit_note_rounded,
-        content: const Text('Save your service to the team before leaving, or discard the unsaved changes.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, 'keep'), child: const Text('Keep editing')),
-          TextButton(onPressed: () => Navigator.pop(ctx, 'discard'), child: const Text('Discard')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, 'save'), child: const Text('Save and leave')),
-        ],
-      ),
-    );
-    _leaveDialog = false;
-    if (!mounted || (choice != 'save' && choice != 'discard')) return;
-    if (choice == 'save' && !await _save()) return;
-    if (!mounted) return;
+    try {
+      if (_saveError == null && _plan.name.isNotEmpty && (_id != null || _autoRequested)) {
+        if (await _save() && mounted && !_dirty) {
+          _finishLeave();
+          return;
+        }
+      }
+      if (!mounted) return;
+      _cloudSave.cancelPending();
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (ctx) => CueDialog(
+          title: const Text('Unsaved service changes'), icon: Icons.edit_note_rounded,
+          content: const Text('Your draft is not saved to the cloud. Retry saving, keep editing, or discard only the unsaved changes.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, 'keep'), child: const Text('Keep editing')),
+            TextButton(onPressed: () => Navigator.pop(ctx, 'discard'), child: const Text('Discard')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, 'save'), child: const Text('Save and leave')),
+          ],
+        ),
+      );
+      if (!mounted || (choice != 'save' && choice != 'discard')) return;
+      if (choice == 'save' && (!await _save() || _dirty)) return;
+      if (mounted) _finishLeave();
+    } finally {
+      _leaveDialog = false;
+    }
+  }
+
+  void _finishLeave() {
+    _cloudSave.cancelPending();
     setState(() => _allowPop = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
@@ -640,6 +676,7 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     if (_busy || !widget.editable) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _working = true);
+    var didAdd = false;
     try {
       await _freshLibrary();
       if (!mounted) return;
@@ -649,11 +686,18 @@ class _SetlistEditorState extends State<_SetlistEditor> {
       );
       if (picked != null && picked.isNotEmpty && mounted) {
         setState(() => _queue.append(picked));
+        didAdd = true;
       }
     } catch (e) {
       _message('Could not load the team song library: $e');
     } finally {
-      if (mounted) setState(() => _working = false);
+      if (mounted) {
+        setState(() => _working = false);
+        if (didAdd) {
+          _autoRequested = true;
+          _cloudSave.schedule();
+        }
+      }
     }
   }
 
@@ -673,34 +717,84 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     if (confirmed == true) _changed(() => _queue.remove(entry.token));
   }
 
-  Future<void> _openRoadmap(String id) async {
-    if (_busy) return;
+  Future<void> _openRoadmap(String id, {bool edit = false}) async {
+    if (_busy || (edit && !widget.editable)) return;
+    if (_dirty && _plan.name.isNotEmpty && !await _save()) return;
+    if (!mounted || _busy) return;
+    if (edit) {
+      final confirmed = await showDialog<bool>(context: context, builder: (ctx) => CueDialog(
+        title: const Text('Edit shared arrangement'),
+        icon: Icons.edit_note,
+        content: const Text('Changes save automatically to the shared team roadmap, including other services that use this arrangement.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Edit roadmap')),
+        ],
+      ));
+      if (confirmed != true || !mounted || _busy) return;
+    }
     setState(() => _working = true);
     try {
+      final userId = db.auth.currentUser?.id;
+      if (userId == null) throw StateError('Your session has expired.');
       final row = await db.from('roadmaps')
-          .select('id,data')
+          .select('id,data,revision')
           .eq('id', id)
           .eq('team_id', widget.teamId)
           .single();
       final data = {...newSong(), ...roadmapData(row)};
+      dynamic revision = row['revision'];
       final prefs = await SharedPreferences.getInstance();
-      final userId = db.auth.currentUser?.id;
       if (!mounted) return;
-      if (userId == null) throw StateError('Your session has expired.');
+      if (db.auth.currentUser?.id != userId) throw StateError('Your session changed.');
+      if (edit && revision == null) throw StateError('Roadmap revision unavailable. Reopen the team library.');
       setState(() => _library[id] = data);
-      // Read-only shared roadmap, with the existing personal-note feature.
-      // Shared arrangement changes continue to happen in the team song library.
       await Navigator.of(context).push(
         MaterialPageRoute(builder: (_) => CueMap(
           prefs,
           userId: userId,
           sharedSong: data,
           roadmapId: id,
-          sharedEditable: false,
+          sharedEditable: edit && widget.editable,
+          allowSharedEdit: widget.editable,
+          onSharedSave: widget.editable ? (value) async {
+            if (db.auth.currentUser?.id != userId) throw StateError('Your session changed.');
+            if (revision == null) throw StateError('Roadmap revision unavailable. Reopen the arrangement.');
+            // Optimistic revision guard, same as the existing team library.
+            final changed = await db.from('roadmaps')
+                .update({'data': value})
+                .eq('id', id).eq('team_id', widget.teamId)
+                .eq('revision', revision)
+                .select('id,revision');
+            if (changed.isEmpty) {
+              throw StateError('This roadmap changed or access was removed. Copy your draft and reopen the latest arrangement.');
+            }
+            revision = changed.first['revision'];
+            return id;
+          } : null,
         )),
       );
+      if (widget.editable && mounted) await _freshLibrary();
     } catch (e) {
-      _message('Could not open the shared roadmap: $e');
+      _message('Could not open or refresh the shared roadmap: $e');
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  Future<void> _openPeople() async {
+    if (_busy) return;
+    if (_id == null || _dirty) {
+      if (!widget.editable || !await _save() || _dirty) return;
+    }
+    final id = _id;
+    if (id == null || !mounted || _busy) return;
+    setState(() => _working = true);
+    try {
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ServiceSchedulingPage(
+          teamId: widget.teamId, serviceId: id, fromSetlist: true),
+      ));
     } finally {
       if (mounted) setState(() => _working = false);
     }
@@ -884,11 +978,13 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     if (!widget.editable) {
       text = 'View-only access'; icon = Icons.visibility_outlined; color = colors.onSurfaceVariant;
     } else if (_saving) {
-      text = 'Saving service…'; icon = Icons.cloud_upload_outlined; color = colors.primary;
+      text = 'Saving to cloud…'; icon = Icons.cloud_upload_outlined; color = colors.primary;
     } else if (_saveError != null) {
       text = 'Save failed • draft kept'; icon = Icons.error_outline; color = colors.error;
     } else if (_id == null || _dirty) {
-      text = 'Unsaved service'; icon = Icons.edit_outlined; color = colors.tertiary;
+      text = _plan.name.isEmpty ? 'Enter a service name to save' :
+          _id == null && !_autoRequested ? 'New service • edit to autosave' : 'Changes pending • Autosave';
+      icon = Icons.edit_outlined; color = colors.tertiary;
     } else {
       text = 'Saved to team'; icon = Icons.cloud_done_outlined; color = colors.primary;
     }
@@ -901,156 +997,122 @@ class _SetlistEditorState extends State<_SetlistEditor> {
         Expanded(child: Text(text, style: TextStyle(color: color, fontWeight: FontWeight.w600))),
         if (_working) const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
         if (_saveError != null)
+          TextButton(onPressed: _busy ? null : _save, child: const Text('Retry')),
+        if (_saveError != null)
           TextButton(onPressed: _busy ? null : _copyOrder, child: const Text('Copy order')),
       ]),
     );
   }
 
-  Widget _overview() {
+  Widget _serviceHeader() {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final plan = _plan;
-    final missing = plan.songIds.where((id) => !_library.containsKey(id)).length;
-    final uniqueKeys = plan.songIds.map((id) => (_song(id)['key'] ?? '').toString().trim())
+    final keys = plan.songIds.map((id) => (_song(id)['key'] ?? '').toString().trim())
         .where((key) => key.isNotEmpty).toSet();
+    final identity = Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Container(
+        width: 62, height: 70,
+        decoration: BoxDecoration(
+          color: colors.primaryContainer, borderRadius: BorderRadius.circular(12),
+        ),
+        alignment: Alignment.center,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(MaterialLocalizations.of(context).formatMonthYear(_date).split(' ').first,
+            maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelSmall?.copyWith(color: colors.onPrimaryContainer)),
+          Text('${_date.day}', style: theme.textTheme.headlineSmall?.copyWith(
+            color: colors.onPrimaryContainer, fontWeight: FontWeight.w700)),
+        ]),
+      ),
+      const SizedBox(width: 14),
+      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (widget.editable)
+          TextField(
+            controller: _name,
+            enabled: !_working,
+            onChanged: (_) => _changed(() {}),
+            style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+            decoration: const InputDecoration(
+              labelText: 'Service name', hintText: 'Sunday worship', isDense: true,
+            ),
+          )
+        else
+          Text(plan.name.isEmpty ? 'Untitled service' : plan.name,
+            style: theme.textTheme.headlineSmall),
+        const SizedBox(height: 4),
+        TextButton.icon(
+          style: TextButton.styleFrom(padding: EdgeInsets.zero, alignment: Alignment.centerLeft),
+          onPressed: _busy || !widget.editable ? null : _pickDate,
+          icon: const Icon(Icons.calendar_today_outlined, size: 16),
+          label: Text(MaterialLocalizations.of(context).formatFullDate(_date)),
+        ),
+      ])),
+    ]);
+    final summary = Wrap(spacing: 14, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.queue_music, size: 18, color: colors.primary),
+        const SizedBox(width: 6),
+        Text('${plan.songIds.length} ${plan.songIds.length == 1 ? 'song' : 'songs'}', style: theme.textTheme.labelLarge),
+      ]),
+      if (keys.isNotEmpty)
+        Text('Keys: ${keys.join(' · ')}', style: theme.textTheme.bodySmall),
+      if (plan.songIds.any((id) => !_library.containsKey(id)))
+        Text('Some songs are unavailable', style: TextStyle(color: colors.error)),
+    ]);
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text('Service details', style: theme.textTheme.titleLarge),
-            const SizedBox(height: 14),
-            if (widget.editable)
-              TextField(
-                controller: _name,
-                enabled: !_busy,
-                onChanged: (_) => _changed(() {}),
-                decoration: const InputDecoration(labelText: 'Service name', hintText: 'Sunday worship'),
-              )
-            else Text(plan.name.isEmpty ? 'Untitled service' : plan.name, style: theme.textTheme.titleMedium),
-            const SizedBox(height: 12),
-            if (widget.editable)
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(alignment: Alignment.centerLeft, padding: const EdgeInsets.all(12)),
-                onPressed: _busy ? null : _pickDate,
-                icon: const Icon(Icons.calendar_today_outlined),
-                label: Text(MaterialLocalizations.of(context).formatFullDate(_date)),
-              )
-            else Row(children: [
-              const Icon(Icons.calendar_today_outlined, size: 18),
-              const SizedBox(width: 8),
-              Expanded(child: Text(MaterialLocalizations.of(context).formatFullDate(_date))),
-            ]),
-            const Divider(height: 30),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                _metric(Icons.music_note, '${plan.songIds.length}', 'Songs'),
-                _metric(Icons.library_music_outlined, '${plan.songIds.toSet().length}', 'Unique'),
-              ],
-            ),
-            if (uniqueKeys.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Text('Keys in this service', style: theme.textTheme.labelMedium),
-              const SizedBox(height: 6),
-              Wrap(spacing: 5, runSpacing: 5, children: [
-                for (final key in uniqueKeys)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(color: colors.surfaceContainerHighest, borderRadius: BorderRadius.circular(8)),
-                    child: Text(key, style: theme.textTheme.labelMedium),
-                  ),
-              ]),
-            ],
-            if (missing > 0) ...[
-              const SizedBox(height: 10),
-              Text('$missing unavailable ${missing == 1 ? "song" : "songs"} in this order.', style: TextStyle(color: colors.error)),
-            ],
-            const Divider(height: 30),
-            Text('Planning', style: theme.textTheme.titleMedium),
-            const SizedBox(height: 10),
-            if (_id != null) ...[
-              OutlinedButton.icon(
-                onPressed: _busy || _dirty ? null : () async {
-                  await Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => ServiceSchedulingPage(teamId: widget.teamId, serviceId: _id!),
-                  ));
-                },
-                icon: const Icon(Icons.groups_outlined),
-                label: const Text('Team schedule'),
-              ),
-              const SizedBox(height: 8),
-            ],
-            OutlinedButton.icon(
-              onPressed: _busy || _id == null || _dirty ? null : _openServiceFlow,
-              icon: const Icon(Icons.view_agenda_outlined),
-              label: const Text('Service flow & run sheet'),
-            ),
-            if (_id == null || _dirty)
-              Padding(
-                padding: const EdgeInsets.only(top: 4, bottom: 6),
-                child: Text('Save the service to plan its full flow.', style: theme.textTheme.bodySmall),
-              ),
-            const Divider(height: 30),
-            Text('Live worship', style: theme.textTheme.titleMedium),
-            const SizedBox(height: 10),
-            FilledButton.icon(
-              onPressed: _busy || _dirty || _id == null ? null : _openConnectedLive,
-              icon: const Icon(Icons.sensors),
-              label: const Text('Connected live session'),
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: _busy || plan.songIds.isEmpty ? null : _live,
-              icon: const Icon(Icons.play_arrow),
-              label: Text(_dirty || _id == null ? 'Preview live mode' : 'Independent live mode'),
-            ),
-            const Divider(height: 30),
-            Text('Share & export', style: theme.textTheme.titleMedium),
-            const SizedBox(height: 10),
-            OutlinedButton.icon(
-              onPressed: _busy ? null : _export,
-              icon: const Icon(Icons.picture_as_pdf_outlined),
-              label: Text(_dirty || _id == null ? 'Export draft packet' : 'Export service packet'),
-            ),
-            TextButton.icon(
-              onPressed: _busy ? null : _copyOrder,
-              icon: const Icon(Icons.content_copy),
-              label: const Text('Copy song order'),
-            ),
-            if (widget.editable && _id != null) ...[
-              const SizedBox(height: 4),
-              OutlinedButton.icon(
-                onPressed: _busy || _dirty ? null : _duplicate,
-                icon: const Icon(Icons.copy_outlined),
-                label: const Text('Duplicate service'),
-              ),
-              const SizedBox(height: 5),
-              Text(
-                _dirty ? 'Save changes before duplicating.' : 'Creates an unsaved copy for next week.',
-                style: theme.textTheme.bodySmall,
-              ),
-            ],
-          ],
-        ),
+        padding: const EdgeInsets.all(18),
+        child: LayoutBuilder(builder: (context, box) {
+          if (box.maxWidth >= 700) {
+            return Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+              SizedBox(width: (box.maxWidth * .56).clamp(390.0, 570.0).toDouble(), child: identity),
+              const SizedBox(width: 24),
+              Expanded(child: Align(alignment: Alignment.centerRight, child: summary)),
+            ]);
+          }
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            identity,
+            const Divider(height: 20),
+            summary,
+          ]);
+        }),
       ),
     );
   }
 
-  Widget _metric(IconData icon, String value, String label) {
-    final colors = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(color: colors.surfaceContainerHighest, borderRadius: BorderRadius.circular(10)),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(icon, size: 20, color: colors.primary),
-        const SizedBox(width: 8),
-        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(value, style: Theme.of(context).textTheme.titleMedium),
-          Text(label, style: Theme.of(context).textTheme.labelSmall),
-        ]),
+  Widget _tool(IconData icon, String title, VoidCallback? action) => ListTile(
+    dense: true,
+    visualDensity: const VisualDensity(vertical: -1),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+    leading: Icon(icon, size: 20, color: action == null ? Theme.of(context).disabledColor : Theme.of(context).colorScheme.primary),
+    title: Text(title),
+    trailing: const Icon(Icons.chevron_right, size: 18),
+    onTap: action,
+    enabled: action != null,
+  );
+
+  Widget _overview() {
+    final theme = Theme.of(context);
+    final plan = _plan;
+    return Card(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 16, 14, 8),
+          child: Text('Service tools', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+        ),
+        _tool(Icons.view_agenda_outlined, 'Service flow & run sheet',
+          _busy || _id == null || _dirty ? null : _openServiceFlow),
+        _tool(Icons.sensors, 'Connected live session',
+          _busy || _dirty || _id == null ? null : _openConnectedLive),
+        _tool(Icons.play_arrow_outlined, _dirty || _id == null ? 'Preview live mode' : 'Independent live mode',
+          _busy || plan.songIds.isEmpty ? null : _live),
+        const Divider(height: 12),
+        _tool(Icons.picture_as_pdf_outlined, 'Export service packet', _busy ? null : _export),
+        _tool(Icons.content_copy, 'Copy song order', _busy ? null : _copyOrder),
+        if (widget.editable && _id != null)
+          _tool(Icons.copy_all_outlined, 'Duplicate service', _busy || _dirty ? null : _duplicate),
+        const SizedBox(height: 8),
       ]),
     );
   }
@@ -1061,56 +1123,67 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     final details = songMetadata(song);
     final colors = Theme.of(context).colorScheme;
     final sections = (song['sections'] as List?)?.length ?? 0;
+    final info = InkWell(
+      onTap: _busy || unavailable ? null : () => _openRoadmap(entry.roadmapId),
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+        child: Row(children: [
+          Container(
+            width: 38, height: 40,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Text('${index + 1}', style: TextStyle(color: colors.onSurfaceVariant, fontWeight: FontWeight.w700)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(songTitle(song), style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+              maxLines: 2, overflow: TextOverflow.ellipsis),
+            if (details.isNotEmpty) Text(details, style: Theme.of(context).textTheme.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis),
+            Text(unavailable ? 'Unavailable in team library' : '$sections ${sections == 1 ? "section" : "sections"}',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(color: unavailable ? colors.error : colors.onSurfaceVariant)),
+          ])),
+          if (!widget.editable && !unavailable) const Icon(Icons.chevron_right),
+        ]),
+      ),
+    );
+    final actions = Row(mainAxisSize: MainAxisSize.min, children: [
+      if (!unavailable)
+        TextButton.icon(
+          key: ValueKey('edit-roadmap-${entry.token}'),
+          onPressed: _busy ? null : () => _openRoadmap(entry.roadmapId, edit: true),
+          icon: const Icon(Icons.edit_outlined, size: 17),
+          label: const Text('Edit roadmap'),
+        ),
+      IconButton(tooltip: 'Remove from setlist',
+        onPressed: _busy ? null : () => _remove(entry),
+        icon: const Icon(Icons.remove_circle_outline, size: 20)),
+      ReorderableDragStartListener(
+        index: index, enabled: !_busy,
+        child: const Tooltip(
+          message: 'Drag to reorder',
+          child: Padding(padding: EdgeInsets.all(8), child: Icon(Icons.drag_handle, size: 20)),
+        ),
+      ),
+    ]);
     return Card(
       key: ValueKey(entry.token),
       clipBehavior: Clip.antiAlias,
-      child: Row(
-        children: [
-          Expanded(
-            child: InkWell(
-              onTap: _busy || unavailable ? null : () => _openRoadmap(entry.roadmapId),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 12),
-                child: Row(children: [
-                  Container(
-                    width: 36,
-                    height: 40,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(color: colors.primaryContainer, borderRadius: BorderRadius.circular(8)),
-                    child: Text('${index + 1}', style: TextStyle(color: colors.onPrimaryContainer, fontWeight: FontWeight.w700)),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(songTitle(song), style: Theme.of(context).textTheme.titleMedium, maxLines: 2, overflow: TextOverflow.ellipsis),
-                      if (details.isNotEmpty) Text(details, style: Theme.of(context).textTheme.bodySmall),
-                      Text(unavailable ? 'Unavailable in team library' : '$sections ${sections == 1 ? "section" : "sections"}', style: Theme.of(context).textTheme.labelSmall?.copyWith(color: unavailable ? colors.error : colors.onSurfaceVariant)),
-                    ],
-                  )),
-                  if (!widget.editable && !unavailable) const Icon(Icons.chevron_right),
-                ]),
-              ),
-            ),
-          ),
-          if (widget.editable) ...[
-            IconButton(
-              tooltip: 'Remove song from service',
-              onPressed: _busy ? null : () => _remove(entry),
-              icon: const Icon(Icons.remove_circle_outline),
-              constraints: const BoxConstraints(minWidth: 38, minHeight: 44),
-              padding: const EdgeInsets.all(6),
-            ),
-            ReorderableDragStartListener(
-              index: index,
-              enabled: !_busy,
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 14),
-                child: Icon(Icons.drag_handle),
-              ),
-            ),
-          ],
-        ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        child: LayoutBuilder(builder: (context, box) {
+          if (!widget.editable) return info;
+          if (box.maxWidth >= 600) {
+            return Row(children: [Expanded(child: info), actions]);
+          }
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            info,
+            Align(alignment: Alignment.centerRight, child: actions),
+          ]);
+        }),
       ),
     );
   }
@@ -1126,18 +1199,20 @@ class _SetlistEditorState extends State<_SetlistEditor> {
           spacing: 8,
           runSpacing: 8,
           children: [
-            Text('Song order', style: Theme.of(context).textTheme.titleLarge),
-            if (widget.editable)
-              FilledButton.icon(onPressed: _busy ? null : _add, icon: const Icon(Icons.add), label: const Text('Add songs')),
+            Text('Setlist', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              OutlinedButton.icon(
+                key: const ValueKey('service-open-people'),
+                onPressed: _busy || (_id == null && !widget.editable) ? null : _openPeople,
+                icon: const Icon(Icons.groups_outlined, size: 18),
+                label: const Text('People'),
+              ),
+              if (widget.editable)
+                FilledButton.icon(onPressed: _busy ? null : _add, icon: const Icon(Icons.add), label: const Text('Add songs')),
+            ]),
           ],
         ),
-        const SizedBox(height: 6),
-        if (entries.isNotEmpty)
-          Text(
-            widget.editable ? 'Tap a song to open its roadmap. Drag to reorder.' : 'Tap a song to open its roadmap.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         if (entries.isEmpty)
           Card(child: Padding(
             padding: const EdgeInsets.all(26),
@@ -1163,38 +1238,28 @@ class _SetlistEditorState extends State<_SetlistEditor> {
   }
 
   Widget _workspace() => LayoutBuilder(builder: (context, box) {
-    final wide = box.maxWidth >= 840;
+    final wide = box.maxWidth >= 920;
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1440),
-        child: wide
-            ? Padding(
-                padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(width: 320, child: ListView(children: [_overview()])),
-                    const SizedBox(width: 18),
-                    Expanded(child: ListView(children: [_order()])),
-                  ],
-                ),
-              )
-            : Column(children: [
-                Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                  child: SegmentedButton<bool>(
-                    segments: const [
-                      ButtonSegment(value: true, label: Text('Details'), icon: Icon(Icons.event_note_outlined)),
-                      ButtonSegment(value: false, label: Text('Setlist'), icon: Icon(Icons.queue_music)),
-                    ],
-                    selected: {_mobileDetails},
-                    onSelectionChanged: (v) => setState(() => _mobileDetails = v.first),
-                  )),
-                Expanded(child: ListView(
-                  key: ValueKey(_mobileDetails),
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-                  children: [_mobileDetails ? _overview() : _order()],
-                )),
-              ]),
+        constraints: const BoxConstraints(maxWidth: 1400),
+        child: ListView(
+          padding: EdgeInsets.fromLTRB(wide ? 24 : 12, 16, wide ? 24 : 12, 28),
+          children: [
+            _serviceHeader(),
+            const SizedBox(height: 18),
+            if (wide)
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(child: _order()),
+                const SizedBox(width: 18),
+                SizedBox(width: 285, child: _overview()),
+              ])
+            else ...[
+              _order(),
+              const SizedBox(height: 18),
+              _overview(),
+            ],
+          ],
+        ),
       ),
     );
   });
@@ -1204,12 +1269,12 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     final scaffold = Scaffold(
       appBar: AppBar(
         leading: BackButton(onPressed: _leave),
-        title: Text(_id == null ? 'New service' : (_plan.name.trim().isEmpty ? 'Service plan' : _plan.name), maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: Text(_id == null ? 'New service' : 'Service plan'),
         actions: [
-          if (widget.editable)
+          if (widget.editable && (_id == null || _dirty))
             TextButton(
-              onPressed: _busy || (_id != null && !_dirty) ? null : _save,
-              child: Text(_saving ? 'Saving…' : 'Save to team'),
+              onPressed: _busy || _plan.name.isEmpty ? null : _save,
+              child: Text(_saving ? 'Saving…' : 'Save now'),
             ),
         ],
       ),
@@ -1231,7 +1296,7 @@ class _SetlistEditorState extends State<_SetlistEditor> {
                 ), child: const Text('Details')),
               ]),
             ),
-          Expanded(child: AbsorbPointer(absorbing: _busy, child: _workspace())),
+          Expanded(child: AbsorbPointer(absorbing: _working, child: _workspace())),
         ],
       ),
     );
