@@ -14,7 +14,15 @@ void main() {
       )),
     ));
     expect(find.byKey(const ValueKey('cuemap-opening-mark')), findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 500));
+    final mark = find.byKey(const ValueKey('cuemap-opening-mark'));
+    final resting = tester.widget<CustomPaint>(mark).painter!;
+    await tester.pump(const Duration(seconds: 1));
+    expect(completed, 0);
+    expect(tester.widget<CustomPaint>(mark).painter!.shouldRepaint(resting), isFalse);
+    await tester.pump(const Duration(milliseconds: 750));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(tester.widget<CustomPaint>(mark).painter!.shouldRepaint(resting), isTrue);
     expect(completed, 0);
     await tester.pumpAndSettle();
     expect(completed, 1);

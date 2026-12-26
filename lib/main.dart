@@ -1,3 +1,4 @@
+import 'owner_telemetry.dart';
 import 'dart:convert';
 import 'dart:math';
 
@@ -103,11 +104,6 @@ class _CueMapBootstrap extends StatefulWidget {
 
 class _CueMapBootstrapState extends State<_CueMapBootstrap> {
   late final Future<SharedPreferences> _ready = _initialize();
-  bool _openingDone = false;
-
-  void _finishOpening() {
-    if (mounted && !_openingDone) setState(() => _openingDone = true);
-  }
 
   Future<SharedPreferences> _initialize() async {
     final prefs = await SharedPreferences.getInstance();
@@ -121,6 +117,7 @@ class _CueMapBootstrapState extends State<_CueMapBootstrap> {
         defaultValue: 'sb_publishable_IPS3eMb7e6JKlyuk9YkaKA_rGSgJfFG',
       ),
     );
+    installCueMapTelemetry();
     return prefs;
   }
 
@@ -128,32 +125,39 @@ class _CueMapBootstrapState extends State<_CueMapBootstrap> {
   Widget build(BuildContext context) => FutureBuilder<SharedPreferences>(
     future: _ready,
     builder: (context, snapshot) {
-      if (_openingDone && snapshot.hasData) {
+      final Widget workspace;
+      if (snapshot.hasData) {
         final prefs = snapshot.data!;
-        return AccountGate(
+        workspace = AccountGate(
           workspace: (id, back) => CueMap(prefs, userId: id, onBack: back),
         );
+      } else if (snapshot.hasError) {
+        workspace = MaterialApp(
+          title: cueMapAppName,
+          debugShowCheckedModeBanner: false,
+          theme: portalTheme(),
+          darkTheme: portalTheme(Brightness.dark),
+          home: const Scaffold(body: Center(child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              CueWaveLogo(size: 88),
+              SizedBox(height: 20),
+              CueMapWordmark(style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
+              SizedBox(height: 12),
+              Text('Could not start CueMap Pro. Check your connection and reopen the app.',
+                textAlign: TextAlign.center),
+            ]),
+          ))),
+        );
+      } else {
+        workspace = const SizedBox.expand();
       }
-      return MaterialApp(
+      return CueMapLaunchTransition(
+        ready: snapshot.hasData || snapshot.hasError,
+        workspace: workspace,
         title: cueMapAppName,
-        debugShowCheckedModeBanner: false,
         theme: portalTheme(),
         darkTheme: portalTheme(Brightness.dark),
-        home: Scaffold(body: !_openingDone
-          ? CueMapOpening(onComplete: _finishOpening)
-          : snapshot.hasError
-          ? Center(child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                const CueWaveLogo(size: 88),
-                const SizedBox(height: 20),
-                const CueMapWordmark(style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 12),
-                const Text('Could not start CueMap Pro. Check your connection and reopen the app.',
-                  textAlign: TextAlign.center),
-              ]),
-            ))
-          : const CueMapLoading(label: 'Opening CueMap Pro…', size: 112)),
       );
     },
   );

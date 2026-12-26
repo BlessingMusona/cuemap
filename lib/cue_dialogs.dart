@@ -96,8 +96,9 @@ class CueDialogHeader extends StatelessWidget {
   }
 }
 
-/// Uses Flutter's actual AlertDialog so existing route results, focus
-/// behavior, overflow handling and actions remain intact.
+/// A bounded dialog avoids intrinsic layout probes of text fields and
+/// responsive form widgets. Its scrollable body keeps the actions reachable
+/// when the window or software keyboard reduces the available height.
 class CueDialog extends StatelessWidget {
   const CueDialog({
     super.key,
@@ -121,20 +122,73 @@ class CueDialog extends StatelessWidget {
   final bool scrollable;
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    insetPadding: insetPadding,
-    clipBehavior: Clip.antiAlias,
-    scrollable: scrollable || content is Text || content is TextFormField,
-    titlePadding: EdgeInsets.zero,
-    title: CueDialogHeader(
-      title: title, subtitle: subtitle, icon: icon, tone: tone,
-      dense: MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom < 520,
-    ),
-    content: content,
-    contentPadding: const EdgeInsets.fromLTRB(22, 20, 22, 12),
-    actionsPadding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
-    actions: actions,
-  );
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final compact = media.size.height - media.viewInsets.bottom < 520;
+    final bodyContent = content;
+    final boxed = bodyContent is SizedBox ? bodyContent : null;
+    final preferredWidth = boxed?.width;
+    final width = preferredWidth != null && preferredWidth.isFinite
+        ? preferredWidth + 44
+        : 440.0;
+    final header = Semantics(
+      namesRoute: true,
+      container: true,
+      child: CueDialogHeader(
+        title: title, subtitle: subtitle, icon: icon, tone: tone,
+        dense: compact,
+      ),
+    );
+    final body = bodyContent == null ? null : Padding(
+      padding: const EdgeInsets.fromLTRB(22, 20, 22, 12),
+      child: bodyContent,
+    );
+    final scrollHeader = scrollable || compact || content is Text || content is TextFormField;
+    // A fixed-height body (e.g. the song picker) already provides a bounded
+    // viewport for its internal list. Do not add another scrolling viewport.
+    final preferredHeight = boxed?.height;
+    final boundedBody = preferredHeight != null && preferredHeight.isFinite;
+
+    return Dialog(
+      insetPadding: insetPadding,
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(
+        width: width,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (scrollHeader)
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [header, if (body != null) body],
+                  ),
+                ),
+              )
+            else ...[
+              header,
+              if (body != null)
+                Flexible(child: boundedBody ? body : SingleChildScrollView(child: body)),
+            ],
+            if (actions.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
+                child: OverflowBar(
+                  alignment: MainAxisAlignment.end,
+                  overflowAlignment: OverflowBarAlignment.end,
+                  spacing: 8,
+                  overflowSpacing: 6,
+                  children: actions,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Keep the choices and their original return values; style the container

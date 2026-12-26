@@ -1,7 +1,8 @@
 import 'cuemap_theme.dart';
 import 'cuemap_design.dart';
 import 'app_info.dart';
-import 'account_status_dialog.dart';
+import 'owner_studio.dart';
+export 'owner_studio.dart' show OwnerStudio;
 import 'home_dashboard.dart';
 import 'service_flow.dart';
 export 'cuemap_theme.dart' show portalTheme;
@@ -430,6 +431,7 @@ class Portal extends StatefulWidget {
 
 class _PortalState extends State<Portal> {
   bool _personalOpening = false;
+  bool _ownerOpening = false;
   bool _desktopNavigating = false;
   bool? _sidebarCompact;
   final _navigatorKey = GlobalKey<NavigatorState>();
@@ -470,6 +472,22 @@ class _PortalState extends State<Portal> {
       );
     } finally {
       if (mounted) setState(() => _personalOpening = false);
+    }
+  }
+
+  Future<void> _openOwnerStudio(BuildContext context) async {
+    if (_ownerOpening || !mounted || widget.profile['is_owner'] != true) return;
+    setState(() => _ownerOpening = true);
+    try {
+      await Navigator.of(context).push(MaterialPageRoute(
+        settings: const RouteSettings(name: '/owner-studio'),
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Owner Studio')),
+          body: const OwnerStudio(),
+        ),
+      ));
+    } finally {
+      if (mounted) setState(() => _ownerOpening = false);
     }
   }
 
@@ -531,7 +549,7 @@ class _PortalState extends State<Portal> {
       navigatorKey: _navigatorKey,
       navigatorObservers: [_routes],
       builder: (context, child) => WorkspaceShell(
-        header: Stack(children: [
+        header: _ownerOpening ? const SizedBox.shrink() : Stack(children: [
           ActiveTeamHeader(team: widget.team,
             onSwitch: () => unawaited(_switchTeam()), blocked: _routes.top is PopupRoute<dynamic>),
           if (_routes.top is RawDialogRoute<dynamic>)
@@ -539,6 +557,7 @@ class _PortalState extends State<Portal> {
               color: (_routes.top as RawDialogRoute<dynamic>).barrierColor ?? Colors.transparent))),
         ]),
         sidebar: (width) {
+          if (_ownerOpening) return const SizedBox.shrink();
           final top = _routes.top;
           return Stack(children: [
             WorkspaceSidebar(
@@ -627,14 +646,8 @@ class _PortalState extends State<Portal> {
                     const Divider(height: 1, indent: 14, endIndent: 14),
                     WorkspaceAction(
                       icon: Icons.admin_panel_settings_outlined,
-                      title: 'Owner Studio', subtitle: 'Manage platform accounts and approvals',
-                      onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                        settings: const RouteSettings(name: '/owner-studio'),
-                        builder: (_) => Scaffold(
-                          appBar: AppBar(title: const Text('Owner Studio')),
-                          body: const OwnerStudio(),
-                        ),
-                      )),
+                      title: 'Owner Studio', subtitle: 'Platform management, deployments and security',
+                      onTap: () => _openOwnerStudio(context),
                     ),
                   ],
                 ])),
@@ -1152,137 +1165,4 @@ class _AccountSettingsState extends State<AccountSettings> {
     ])),
   ]);
 
-}
-
-class OwnerStudio extends StatefulWidget {
-  const OwnerStudio({super.key});
-  @override
-  State<OwnerStudio> createState() => _OwnerStudioState();
-}
-
-class _OwnerStudioState extends State<OwnerStudio> {
-  late Future<Map<String, dynamic>> data;
-  bool busy = false;
-  Future<Map<String, dynamic>> load() async => {
-    'settings': await db.from('platform_settings').select().single(),
-    'users': await db.from('profiles').select().order('username'),
-  };
-  @override
-  void initState() {
-    super.initState();
-    data = load();
-  }
-
-  Future<void> action(String rpc, Map<String, dynamic> params) async {
-    setState(() => busy = true);
-    try {
-      await db.rpc(rpc, params: params);
-      if (mounted)
-        setState(() {
-          data = load();
-        });
-    } catch (e) {
-      if (mounted)
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<Map<String, dynamic>>(
-    future: data,
-    builder: (context, s) {
-      if (s.hasError) return Center(child: Text('${s.error}'));
-      if (!s.hasData) return const CueMapLoading(label: 'Loading Owner Studio…');
-      final d = s.data!;
-      final users = d['users'] as List;
-      final pending = users.where((u) => u['status'] == 'pending').length;
-      return WorkspacePage(maxWidth: 1120, children: [
-          WorkspaceHeading('Owner Studio', large: true,
-            subtitle: '${users.length} accounts · $pending pending'),
-          const SizedBox(height: 24),
-          WorkspacePanel(padding: const EdgeInsets.all(8), child: SwitchListTile(
-            secondary: const WorkspaceGlyph(Icons.verified_user_outlined),
-            title: const Text('Automatically approve new accounts'),
-            value: d['settings']['auto_approve'] == true,
-            onChanged: busy ? null : (v) => action('set_auto_approval', {'enabled': v}),
-          )),
-          const SizedBox(height: 24),
-          const WorkspaceHeading('Account requests and users'),
-          const SizedBox(height: 10),
-          WorkspacePanel(padding: const EdgeInsets.all(4), child: Column(children: [
-            for (var i = 0; i < users.length; i++) ...[
-              if (i > 0) const Divider(height: 1, indent: 14, endIndent: 14),
-              _accountRow(users[i] as Map),
-            ],
-          ])),
-        ]);
-    },
-  );
-
-  Widget _accountRow(Map u) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final owner = u['is_owner'] == true;
-    final name = '${u['display_name'] ?? 'Account'}'.trim();
-    final status = '${u['status']}';
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      leading: CircleAvatar(
-        backgroundColor: colors.primaryContainer,
-        foregroundColor: colors.onPrimaryContainer,
-        child: owner ? const Icon(Icons.workspace_premium)
-          : Text(name.isEmpty ? '?' : String.fromCharCode(name.runes.first).toUpperCase(),
-              style: const TextStyle(fontWeight: FontWeight.w700)),
-      ),
-      title: Text(owner ? '$name (Owner)' : name, style: theme.textTheme.titleMedium),
-      subtitle: Padding(padding: const EdgeInsets.only(top: 5), child: Wrap(
-        spacing: 10, runSpacing: 5, crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Text('@${u['username']}', style: theme.textTheme.bodySmall),
-          AccountStatusBadge(status),
-        ],
-      )),
-      trailing: Icon(owner ? Icons.workspace_premium_outlined : Icons.chevron_right),
-      onTap: busy || owner ? null : () async {
-        final v = await showDialog<String>(
-          context: context,
-          builder: (_) => AccountStatusDialog(
-            name: name, username: '${u['username']}', currentStatus: status,
-          ),
-        );
-        if (v == null || !mounted) return;
-        final ok = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => CueDialog(
-            title: const Text('Confirm account change'),
-            subtitle: name,
-            icon: Icons.admin_panel_settings_outlined,
-            tone: ['declined', 'suspended'].contains(v) ? CueDialogTone.danger : CueDialogTone.standard,
-            content: SizedBox(width: 430, child: Column(mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(accountStatusDescription(v)),
-                const SizedBox(height: 15),
-                Wrap(spacing: 10, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                  AccountStatusBadge(status),
-                  const Icon(Icons.arrow_forward, size: 20),
-                  AccountStatusBadge(v),
-                ]),
-              ],
-            )),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Confirm')),
-            ],
-          ),
-        );
-        if (ok == true && mounted) await action('review_account', {
-          'target': u['id'],
-          'decision': v,
-        });
-      },
-    );
-  }
 }

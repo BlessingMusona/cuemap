@@ -400,11 +400,12 @@ class WorkspaceTopBar extends StatelessWidget implements PreferredSizeWidget {
               style: theme.textTheme.titleMedium)),
             const PopupMenuDivider(),
             const PopupMenuItem(value: _WorkspaceAccountAction.settings, child: Row(children: [
-              Icon(Icons.manage_accounts_outlined, size: 20), SizedBox(width: 12), Text('Account settings'),
+              Icon(Icons.manage_accounts_outlined, size: 20), SizedBox(width: 12),
+              Flexible(child: Text('Account settings')),
             ])),
             PopupMenuItem(value: _WorkspaceAccountAction.signOut, child: Row(children: [
               Icon(Icons.logout, size: 20, color: colors.error), const SizedBox(width: 12),
-              Text('Sign out', style: TextStyle(color: colors.error)),
+              Flexible(child: Text('Sign out', style: TextStyle(color: colors.error))),
             ])),
           ],
           child: Container(

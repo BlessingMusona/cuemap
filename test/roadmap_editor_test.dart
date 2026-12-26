@@ -81,6 +81,10 @@ void main() {
     expect(find.text('Saved to team'), findsOneWidget);
     expect(find.text('Section details'), findsOneWidget);
     await tester.enterText(find.byType(TextFormField).first, 'Build');
+    // Let the edited state rebuild the previously disabled Save button.
+    await tester.pump();
+    expect(find.text('Unsaved team changes'), findsOneWidget);
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Save to team')).onPressed, isNotNull);
     await tester.tap(find.text('Save to team'));
     await tester.pumpAndSettle();
     expect(saved, hasLength(2));
@@ -100,6 +104,9 @@ void main() {
   testWidgets('save error leaves the draft and guards back', (tester) async {
     await openEditor(tester, save: (_) async => throw StateError('Revision conflict'));
     await tester.enterText(find.byType(TextFormField).first, 'Keep this cue');
+    await tester.pump();
+    expect(find.text('Unsaved team changes'), findsOneWidget);
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Save to team')).onPressed, isNotNull);
     await tester.tap(find.text('Save to team'));
     await tester.pumpAndSettle();
     expect(find.text('Keep this cue'), findsOneWidget);

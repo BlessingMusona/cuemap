@@ -37,19 +37,19 @@ void main() {
 
         await tester.tap(find.byTooltip('Appearance'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Dark mode'));
+        await tester.tap(find.widgetWithText(CheckedPopupMenuItem<ThemeMode>, 'Dark mode'));
         await tester.pumpAndSettle();
         expect(chosen, ThemeMode.dark);
 
         await tester.tap(find.byTooltip('Account menu'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Account settings'));
+        await tester.tap(find.ancestor(of: find.text('Account settings'), matching: find.byWidgetPredicate((w) => w is PopupMenuItem)));
         await tester.pumpAndSettle();
         expect(settings, 1);
 
         await tester.tap(find.byTooltip('Account menu'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Sign out'));
+        await tester.tap(find.ancestor(of: find.text('Sign out'), matching: find.byWidgetPredicate((w) => w is PopupMenuItem)));
         await tester.pumpAndSettle();
         expect(signOut, 1);
         expect(tester.takeException(), isNull);

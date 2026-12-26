@@ -91,6 +91,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('create-team-portal')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'New choir');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Create portal')).onPressed, isNotNull);
     await tester.tap(find.text('Create portal'));
     await tester.pumpAndSettle();
     expect(selected, 'new');

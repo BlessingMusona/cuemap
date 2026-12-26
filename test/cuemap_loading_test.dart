@@ -18,7 +18,8 @@ void main() {
       )),
     ));
     expect(find.byType(CueWaveLoadingMark), findsOneWidget);
-    expect(find.text('Opening CueMap Pro…'), findsOneWidget);
+    expect(find.text('Opening CueMap Pro…'), findsNothing);
+    expect(find.byType(CueMapWordmark), findsNothing);
     await tester.pump(const Duration(milliseconds: 420));
     // The recurring rotation is still requesting frames.
     expect(tester.binding.hasScheduledFrame, isTrue);

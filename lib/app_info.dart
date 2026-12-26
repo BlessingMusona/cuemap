@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'owner_telemetry.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -10,9 +12,10 @@ const cueMapPublicUrl = String.fromEnvironment(
 );
 const cueMapVersion = String.fromEnvironment('CUEMAP_VERSION', defaultValue: '1.0.0');
 
-Future<void> _copy(BuildContext context, String value, String message) async {
+Future<void> _copy(BuildContext context, String value, String message, {String event = 'copy_link'}) async {
   try {
     await Clipboard.setData(ClipboardData(text: value));
+    unawaited(recordCueMapEvent(event));
     if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   } catch (_) {
     if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not copy. Select the link and copy it manually.')));
@@ -54,7 +57,7 @@ class ShareCueMapPage extends StatelessWidget {
                 FilledButton.icon(icon: const Icon(Icons.link), label: const Text('Copy link'),
                   onPressed: () => _copy(context, cueMapPublicUrl, 'App link copied')),
                 OutlinedButton.icon(icon: const Icon(Icons.content_copy), label: const Text('Copy invitation message'),
-                  onPressed: () => _copy(context, 'Join me on $cueMapAppName, our worship planning and song roadmap workspace. $cueMapPublicUrl', 'Invitation message copied')),
+                  onPressed: () => _copy(context, 'Join me on $cueMapAppName, our worship planning and song roadmap workspace. $cueMapPublicUrl', 'Invitation message copied', event: 'copy_invite')),
               ]),
               const SizedBox(height: 22),
               Text('Team membership and account approval are still managed by your administrators.',
@@ -141,6 +144,10 @@ class AboutCueMapPage extends StatelessWidget {
             ],
           )),
           const SizedBox(height: 18),
+          Text('When signed in, CueMap Pro records in-app link-copy actions and limited error categories, platform, and app version to help maintain the service. No song content, notes, copied messages or error stack traces are included.',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
+          const SizedBox(height: 12),
           Text(cueMapCopyright, textAlign: TextAlign.center,
             style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
         ],

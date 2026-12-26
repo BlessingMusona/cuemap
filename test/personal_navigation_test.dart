@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cuemap/account_gate.dart' show openPersonalRoadmapsRoute, portalTheme;
 import 'package:cuemap/main.dart' show CueMap, newSong;
 import 'package:cuemap/cuemap_design.dart';
+import 'package:cuemap/cue_dialogs.dart';
 
 const account = 'navigation-test';
 
@@ -127,7 +128,7 @@ void main() {
     await tester.tap(find.text('Edit cues and bars'));
     await tester.pumpAndSettle();
     expect(find.text('Intro • Musical cues'),findsOneWidget);
-    final cue=find.descendant(of:find.byType(AlertDialog),matching:find.byType(TextField)).first;
+    final cue=find.descendant(of:find.byType(CueDialog),matching:find.byType(TextField)).first;
     await tester.enterText(cue,'Full band');
     await tester.tap(find.text('Apply'));
     await tester.pumpAndSettle();

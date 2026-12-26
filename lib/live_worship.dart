@@ -967,8 +967,9 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> with WidgetsBindingOb
               const SizedBox(height: 6),
               LinearProgressIndicator(
                 value: _session.positionFraction,
-                semanticsLabel: 'Position in saved service sequence',
-                semanticsValue: '${_session.positionNumber} of ${_session.positionCount}',
+                semanticsLabel: 'Position in saved service sequence: ${_session.positionNumber} of ${_session.positionCount}',
+                // Accessibility range values must be numeric on Flutter 3.50.
+                semanticsValue: (_session.positionFraction * 100).round().toString(),
                 minHeight: 3,
                 borderRadius: BorderRadius.circular(4),
                 backgroundColor: _border,
