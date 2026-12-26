@@ -14,6 +14,36 @@ LiveSong song(String id, {int cues = 3}) => LiveSong(
 );
 
 void main() {
+  test('stage preview is read only and counts ordered positions', () {
+    final a = song('a', cues: 2);
+    final session = LiveSession([a, song('empty', cues: 0), a]);
+    expect(session.positionCount, 5);
+    expect(session.positionNumber, 1);
+    expect(session.positionFraction, 0.2);
+    expect(session.previewNext()?.cueIndex, 1);
+    expect(session.sectionIndex, 0);
+    session.advance();
+    expect(session.positionNumber, 2);
+    final empty = session.previewNext()!;
+    expect(empty.songIndex, 1);
+    expect(empty.cueIndex, -1);
+    expect(empty.cue, isNull);
+    final repeat = session.previewNext(repeat: true)!;
+    expect(repeat.songIndex, 0);
+    expect(repeat.cueIndex, 0);
+    expect(repeat.repeatsSong, isTrue);
+    session.advance();
+    expect(session.positionNumber, 3);
+    expect(session.previewNext()?.songIndex, 2);
+    expect(session.previewNext()?.song, same(a));
+    session.goToPosition(2, 1);
+    expect(session.positionNumber, 5);
+    expect(session.positionFraction, 1.0);
+    expect(session.previewNext(), isNull);
+    expect(LiveSession([]).positionFraction, 0.0);
+    expect(LiveSession([]).currentStep, isNull);
+  });
+
   test('advance and retreat across song boundaries without wrapping service', () {
     final session = LiveSession([song('a', cues: 2), song('b', cues: 1)]);
     expect(session.songIndex, 0);

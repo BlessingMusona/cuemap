@@ -19,6 +19,9 @@ class LiveSyncController extends ChangeNotifier {
   bool replaced = false;
   bool canControl = false;
   String? issue;
+  /// Device-local time of the last successfully validated server response.
+  /// Null until a fresh read/write succeeds; not a network heartbeat.
+  DateTime? lastConfirmedAt;
   bool _disposed = false;
   bool _refreshing = false;
   bool _again = false;
@@ -119,6 +122,7 @@ class LiveSyncController extends ChangeNotifier {
         canControl = allowed == true;
         connected = true;
         issue = null;
+        lastConfirmedAt = DateTime.now();
       }
       _emit();
     } catch (_) {
@@ -151,6 +155,7 @@ class LiveSyncController extends ChangeNotifier {
       }).timeout(_timeout);
       if (_disposed || terminal) return;
       _accept(LiveCursor.fromMap(result as Map));
+      if (!terminal) lastConfirmedAt = DateTime.now();
     } catch (_) {
       if (!_disposed && !terminal) {
         connected = false;

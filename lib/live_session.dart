@@ -62,6 +62,19 @@ class LiveSong {
   ].join(' • ');
 }
 
+/// A read-only position used to preview the next manual performance step.
+/// Song occurrences are identified by index, not roadmap ID.
+class LiveStep {
+  const LiveStep({required this.songIndex, required this.cueIndex,
+    required this.song, this.repeatsSong = false});
+
+  final int songIndex;
+  final int cueIndex;
+  final LiveSong song;
+  final bool repeatsSong;
+  LiveCue? get cue => cueIndex < 0 ? null : song.sections[cueIndex];
+}
+
 /// Local navigation state only; it never mutates the underlying service data.
 class LiveSession {
   LiveSession(Iterable<LiveSong> songs)
@@ -79,6 +92,43 @@ class LiveSession {
   LiveCue? get cue => _sectionIndex < 0 ? null : current?.sections[_sectionIndex];
   bool get hasPreviousSong => songs.isNotEmpty && _songIndex > 0;
   bool get hasNextSong => upcoming != null;
+
+  int _stepsFor(LiveSong song) => song.sections.isEmpty ? 1 : song.sections.length;
+
+  /// A position through the saved sequence, not a count of performed cues.
+  /// An empty/unavailable song still occupies one step in the sequence.
+  int get positionCount => songs.fold(0, (total, song) => total + _stepsFor(song));
+  int get positionNumber {
+    if (songs.isEmpty) return 0;
+    var previous = 0;
+    for (var i = 0; i < _songIndex; i++) {
+      previous += _stepsFor(songs[i]);
+    }
+    return previous + (_sectionIndex < 0 ? 1 : _sectionIndex + 1);
+  }
+
+  double get positionFraction => positionCount == 0 ? 0.0 : positionNumber / positionCount;
+
+  LiveStep? get currentStep {
+    final song = current;
+    if (song == null) return null;
+    return LiveStep(songIndex: _songIndex, cueIndex: _sectionIndex, song: song);
+  }
+
+  /// Simulates the next action without advancing or publishing the cursor.
+  LiveStep? previewNext({bool repeat = false}) {
+    final song = current;
+    if (song == null || !canAdvance(repeat: repeat)) return null;
+    if (_sectionIndex + 1 < song.sections.length) {
+      return LiveStep(songIndex: _songIndex, cueIndex: _sectionIndex + 1, song: song);
+    }
+    if (repeat) {
+      return LiveStep(songIndex: _songIndex, cueIndex: 0, song: song, repeatsSong: true);
+    }
+    final next = upcoming!;
+    return LiveStep(songIndex: _songIndex + 1,
+      cueIndex: next.sections.isEmpty ? -1 : 0, song: next);
+  }
 
   bool canAdvance({bool repeat = false}) {
     final s = current;

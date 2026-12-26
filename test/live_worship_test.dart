@@ -26,6 +26,7 @@ Future<void> loadPage(
   required LiveNotesLoader load,
   Size size = const Size(390, 844),
   Stream<bool>? sessionValid,
+  List<LiveSong>? snapshot,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -34,7 +35,7 @@ Future<void> loadPage(
   await tester.pumpWidget(MaterialApp(
     home: LiveWorshipPage(
       serviceName: 'Sunday service',
-      songs: songs(),
+      songs: snapshot ?? songs(),
       abbreviations: const {'Intro': 'I', 'Turnaround': 'Ta', 'Refrain': 'Rf'},
       loadNotes: load,
       sessionValid: sessionValid,
@@ -44,6 +45,89 @@ Future<void> loadPage(
 }
 
 void main() {
+  testWidgets('stage preview follows the cursor and never shows next-cue notes', (tester) async {
+    await loadPage(tester, size: const Size(1280, 800),
+      load: (id) async => id == 'a'
+          ? {'same-id': 'Current private note', 'a2': 'Next private note'}
+          : {'same-id': 'Second song private note'});
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Enter focus mode'));
+    await tester.pumpAndSettle();
+    final current = find.byKey(const ValueKey('stage-current'));
+    final next = find.byKey(const ValueKey('stage-next'));
+    expect(find.descendant(of: current, matching: find.text('Piano only')), findsOneWidget);
+    expect(find.descendant(of: current, matching: find.text('Current private note')), findsOneWidget);
+    expect(find.descendant(of: next, matching: find.text('Build into chorus')), findsOneWidget);
+    expect(find.text('Next private note'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('stage-jump-1')));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: current, matching: find.text('Build into chorus')), findsOneWidget);
+    expect(find.text('Current private note'), findsNothing);
+    expect(find.text('Next private note'), findsOneWidget);
+    expect(find.descendant(of: next, matching: find.text('Full band')), findsOneWidget);
+    expect(find.text('Second song private note'), findsNothing);
+    await tester.tap(find.byTooltip('Hide my personal notes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Next private note'), findsNothing);
+    await tester.tap(find.text('Next song'));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: current, matching: find.text('Full band')), findsOneWidget);
+    expect(find.descendant(of: next, matching: find.text('End of service')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('short landscape stage keeps navigation available', (tester) async {
+    await loadPage(tester, size: const Size(800, 450), load: (_) async => {});
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Performance options'), findsOneWidget);
+    await tester.tap(find.byTooltip('Enter focus mode'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('stage-current')), findsOneWidget);
+    await tester.tap(find.text('Next cue'));
+    await tester.pumpAndSettle();
+    expect(find.text('Song 1/2  •  Cue 2/2'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('empty and unavailable song occurrences are safe in stage view', (tester) async {
+    await loadPage(tester, load: (_) async => {}, snapshot: [
+      LiveSong(roadmapId: 'empty', title: 'Empty arrangement', cues: const []),
+      LiveSong(roadmapId: 'missing', title: 'Missing arrangement', available: false, cues: const []),
+      songs().first,
+    ]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Enter focus mode'));
+    await tester.pumpAndSettle();
+    expect(find.text('No roadmap cues for this song.'), findsOneWidget);
+    expect(find.text('Song 1/3  •  Cue 0/0'), findsOneWidget);
+    await tester.tap(find.text('Next song'));
+    await tester.pumpAndSettle();
+    expect(find.text('Song 2/3  •  Cue 0/0'), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('stage-current')),
+      matching: find.text('Roadmap unavailable. Continue to the next song when ready.')), findsOneWidget);
+    await tester.tap(find.text('Next song'));
+    await tester.pumpAndSettle();
+    expect(find.text('Song 3/3  •  Cue 1/2'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('stage clears notes and cues immediately on account invalidation', (tester) async {
+    final changes = StreamController<bool>.broadcast();
+    await loadPage(tester, sessionValid: changes.stream,
+      load: (_) async => {'same-id': 'Private stage note'});
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Enter focus mode'));
+    await tester.pumpAndSettle();
+    expect(find.text('Private stage note'), findsOneWidget);
+    changes.add(false);
+    await tester.pumpAndSettle();
+    expect(find.text('Private stage note'), findsNothing);
+    expect(find.byKey(const ValueKey('stage-current')), findsNothing);
+    expect(find.text('Session ended'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await changes.close();
+  });
+
   testWidgets('navigate cues, songs and text size on a phone', (tester) async {
     await loadPage(tester, load: (_) async => {});
     await tester.pumpAndSettle();

@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+
+import 'cue_dialogs.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -25,6 +27,7 @@ class _LiveSyncLobbyState extends State<LiveSyncLobby> {
   bool _canControl = false;
   bool _busy = true;
   String? _error;
+  DateTime? _lastChecked;
 
   @override
   void initState() {
@@ -60,7 +63,11 @@ class _LiveSyncLobbyState extends State<LiveSyncLobby> {
       final allowed = await db.rpc('cuemap_live_can_control',
         params: {'p_service': widget.serviceId}).timeout(timeout);
       _checkUser();
-      if (mounted) setState(() { _cursor = cursor; _canControl = allowed == true; });
+      if (mounted) setState(() {
+        _cursor = cursor;
+        _canControl = allowed == true;
+        _lastChecked = DateTime.now();
+      });
     } catch (e) {
       if (mounted) setState(() {
         _cursor = null; _canControl = false;
@@ -72,7 +79,7 @@ class _LiveSyncLobbyState extends State<LiveSyncLobby> {
   }
 
   Future<bool> _confirm(String title, String detail, String action) async =>
-    await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+    await showDialog<bool>(context: context, builder: (ctx) => CueDialog(
       title: Text(title),
       content: Text(detail),
       actions: [
@@ -219,6 +226,20 @@ class _LiveSyncLobbyState extends State<LiveSyncLobby> {
               if (active && cursor != null) ...[
                 const SizedBox(height: 12),
                 Text('Song ${cursor.songIndex + 1}${cursor.cueIndex >= 0 ? ' · Cue ${cursor.cueIndex + 1}' : ''}'),
+                const SizedBox(height: 8),
+                Text(controller ? 'Broadcast control · You'
+                    : cursor.controllerId == null ? 'No controller assigned'
+                    : 'Broadcast control · Another team member',
+                  style: theme.textTheme.titleSmall),
+                Text(controller ? 'Join without broadcasting if you only want to read cues.'
+                    : _canControl ? 'Take control only when the team is ready for a handover.'
+                    : 'You can follow or navigate independently on your device.',
+                  style: theme.textTheme.bodySmall),
+              ],
+              if (_lastChecked != null && _error == null) ...[
+                const SizedBox(height: 8),
+                Text('Last checked ${TimeOfDay.fromDateTime(_lastChecked!).format(context)}',
+                  style: theme.textTheme.bodySmall),
               ],
               if (_error != null) ...[
                 const SizedBox(height: 16),
@@ -261,6 +282,8 @@ class _LiveSyncLobbyState extends State<LiveSyncLobby> {
               const Text('• The session uses a fixed copy of the saved song order and shared cues.'),
               const SizedBox(height: 6),
               const Text('• Followers can switch to independent navigation anytime.'),
+              const SizedBox(height: 6),
+              const Text('• Use the full-screen focus button in live mode for current and next cues, quick section jumps, and your own notes.'),
               const SizedBox(height: 6),
               const Text('• Personal notes stay separate. A lost connection never queues cue changes.'),
               const SizedBox(height: 6),

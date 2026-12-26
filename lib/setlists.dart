@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+
+import 'cue_dialogs.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -8,6 +10,7 @@ import 'package:printing/printing.dart';
 
 import 'main.dart' show CueMap, defaults, newSong;
 import 'service_plan.dart';
+import 'cuemap_design.dart';
 import 'service_packet.dart';
 import 'live_session.dart';
 import 'live_worship.dart';
@@ -54,10 +57,23 @@ Future<void> openTeamService(
   }
 }
 
+Future<void> createTeamService(BuildContext context, String teamId) async {
+  try {
+    final songs = await _teamSongs(teamId);
+    if (!context.mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => _SetlistEditor(teamId: teamId, editable: true, row: null, songs: songs),
+    ));
+  } catch (e) {
+    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+  }
+}
+
 class TeamSetlists extends StatefulWidget {
   final String teamId;
   final bool editable;
-  const TeamSetlists({super.key, required this.teamId, required this.editable});
+  final bool initialCalendar;
+  const TeamSetlists({super.key, required this.teamId, required this.editable, this.initialCalendar = false});
   @override
   State<TeamSetlists> createState() => _TeamSetlistsState();
 }
@@ -83,6 +99,7 @@ class _TeamSetlistsState extends State<TeamSetlists> {
   void initState() {
     super.initState();
     month = monthStart(DateTime.now());
+    calendar = widget.initialCalendar;
     rows = load();
   }
 
@@ -93,7 +110,7 @@ class _TeamSetlistsState extends State<TeamSetlists> {
   }
 
   void refresh() {
-    if (mounted) setState(() => rows = load());
+    if (mounted) setState(() { rows = load(); });
   }
 
   Future<void> open([Map<String, dynamic>? row]) async {
@@ -319,7 +336,7 @@ class _TeamSetlistsState extends State<TeamSetlists> {
           ],
         ));
         if (snapshot.connectionState != ConnectionState.done || !snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
+          return const CueMapLoading(label: 'Loading services…');
         }
         final all = snapshot.data!;
         final today = calendarDay(DateTime.now());
@@ -349,33 +366,18 @@ class _TeamSetlistsState extends State<TeamSetlists> {
             for (final row in visible) serviceCard(row, today),
           ],
         );
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1150),
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(18, 16, 18, 36),
-              children: [
-                Row(children: [
-                  Expanded(child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Service planner', style: Theme.of(context).textTheme.headlineSmall),
-                      Text('$upcoming upcoming • $past past', style: Theme.of(context).textTheme.bodyMedium),
-                    ],
-                  )),
-                  if (opening) const Padding(
-                    padding: EdgeInsets.all(10),
-                    child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-                  ),
-                ]),
+        return WorkspacePage(maxWidth: 1360, children: [
+                WorkspaceHeading('Service planner', large: true,
+                  subtitle: '$upcoming upcoming · $past past',
+                  action: widget.editable ? FilledButton.icon(onPressed: opening ? null : () => open(),
+                    icon: const Icon(Icons.add), label: const Text('New service')) : null),
+                if (opening) const LinearProgressIndicator(),
                 const SizedBox(height: 16),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    if (widget.editable)
-                      FilledButton.icon(onPressed: opening ? null : () => open(), icon: const Icon(Icons.add), label: const Text('New service')),
                     ChoiceChip(
                       avatar: const Icon(Icons.view_agenda_outlined, size: 18),
                       label: const Text('List'),
@@ -430,10 +432,7 @@ class _TeamSetlistsState extends State<TeamSetlists> {
                     );
                   })
                 else list,
-              ],
-            ),
-          ),
-        );
+              ]);
       },
     ),
   );
@@ -473,6 +472,7 @@ class _SetlistEditorState extends State<_SetlistEditor> {
   bool _working = false;
   bool _leaveDialog = false;
   bool _allowPop = false;
+  bool _mobileDetails = true;
   String? _saveError;
 
   bool get _busy => _saving || _working;
@@ -495,6 +495,7 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     _queue = ServiceQueue(initial.songIds);
     _baseline = initial;
     _id = widget.row?['id']?.toString();
+    _mobileDetails = _id == null;
     _revision = widget.row?['revision'];
     _library = _index(widget.songs);
   }
@@ -598,8 +599,8 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     _leaveDialog = true;
     final choice = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Unsaved service changes'),
+      builder: (ctx) => CueDialog(
+        title: const Text('Unsaved service changes'), icon: Icons.edit_note_rounded,
         content: const Text('Save your service to the team before leaving, or discard the unsaved changes.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, 'keep'), child: const Text('Keep editing')),
@@ -660,8 +661,8 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     if (_busy || !widget.editable) return;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Remove from service?'),
+      builder: (ctx) => CueDialog(
+        title: const Text('Remove from service?'), icon: Icons.remove_circle_outline, tone: CueDialogTone.danger,
         content: Text('${songTitle(_song(entry.roadmapId))} will remain in the team song library.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -968,6 +969,8 @@ class _SetlistEditorState extends State<_SetlistEditor> {
               Text('$missing unavailable ${missing == 1 ? "song" : "songs"} in this order.', style: TextStyle(color: colors.error)),
             ],
             const Divider(height: 30),
+            Text('Planning', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 10),
             if (_id != null) ...[
               OutlinedButton.icon(
                 onPressed: _busy || _dirty ? null : () async {
@@ -990,7 +993,9 @@ class _SetlistEditorState extends State<_SetlistEditor> {
                 padding: const EdgeInsets.only(top: 4, bottom: 6),
                 child: Text('Save the service to plan its full flow.', style: theme.textTheme.bodySmall),
               ),
-            const SizedBox(height: 8),
+            const Divider(height: 30),
+            Text('Live worship', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 10),
             FilledButton.icon(
               onPressed: _busy || _dirty || _id == null ? null : _openConnectedLive,
               icon: const Icon(Icons.sensors),
@@ -1002,7 +1007,9 @@ class _SetlistEditorState extends State<_SetlistEditor> {
               icon: const Icon(Icons.play_arrow),
               label: Text(_dirty || _id == null ? 'Preview live mode' : 'Independent live mode'),
             ),
-            const SizedBox(height: 8),
+            const Divider(height: 30),
+            Text('Share & export', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 10),
             OutlinedButton.icon(
               onPressed: _busy ? null : _export,
               icon: const Icon(Icons.picture_as_pdf_outlined),
@@ -1159,23 +1166,35 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     final wide = box.maxWidth >= 840;
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1220),
+        constraints: const BoxConstraints(maxWidth: 1440),
         child: wide
             ? Padding(
-                padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
+                padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SizedBox(width: 300, child: ListView(children: [_overview()])),
+                    SizedBox(width: 320, child: ListView(children: [_overview()])),
                     const SizedBox(width: 18),
                     Expanded(child: ListView(children: [_order()])),
                   ],
                 ),
               )
-            : ListView(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-                children: [_overview(), const SizedBox(height: 14), _order()],
-              ),
+            : Column(children: [
+                Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: true, label: Text('Details'), icon: Icon(Icons.event_note_outlined)),
+                      ButtonSegment(value: false, label: Text('Setlist'), icon: Icon(Icons.queue_music)),
+                    ],
+                    selected: {_mobileDetails},
+                    onSelectionChanged: (v) => setState(() => _mobileDetails = v.first),
+                  )),
+                Expanded(child: ListView(
+                  key: ValueKey(_mobileDetails),
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+                  children: [_mobileDetails ? _overview() : _order()],
+                )),
+              ]),
       ),
     );
   });
@@ -1185,7 +1204,7 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     final scaffold = Scaffold(
       appBar: AppBar(
         leading: BackButton(onPressed: _leave),
-        title: Text(_id == null ? 'New service' : 'Service plan', maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: Text(_id == null ? 'New service' : (_plan.name.trim().isEmpty ? 'Service plan' : _plan.name), maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
           if (widget.editable)
             TextButton(
@@ -1204,8 +1223,8 @@ class _SetlistEditorState extends State<_SetlistEditor> {
                 Expanded(child: Text(_saveError!, maxLines: 2, overflow: TextOverflow.ellipsis)),
                 TextButton(onPressed: _busy ? null : () => showDialog<void>(
                   context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: const Text('Save failed'),
+                  builder: (ctx) => CueDialog(
+                    title: const Text('Save failed'), icon: Icons.error_outline, tone: CueDialogTone.danger,
                     content: SingleChildScrollView(child: Text('$_saveError\n\nCopy your service order before leaving this page.')),
                     actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
                   ),
@@ -1253,9 +1272,9 @@ class _SongPickerState extends State<_SongPicker> {
     final size = MediaQuery.sizeOf(context);
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     final height = (size.height - keyboard - 190).clamp(90.0, 470.0).toDouble();
-    return AlertDialog(
+    return CueDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
-      title: const Text('Add songs'),
+      title: const Text('Add songs'), icon: Icons.library_music_outlined,
       content: SizedBox(
         width: 520,
         height: height,

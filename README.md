@@ -1,6 +1,8 @@
-# cuemap
+# CueMap Pro
 
-A new Flutter project.
+Worship planning and live performance. Developed by Blessing Musona. Published by Flaqo Studios.
+
+© 2026 Blessing Musona and Flaqo Studios. All rights reserved.
 
 ## Getting Started
 

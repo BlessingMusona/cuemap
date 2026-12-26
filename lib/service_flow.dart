@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+
+import 'cue_dialogs.dart';
 import 'package:flutter/services.dart';
 import 'package:printing/printing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'service_flow_data.dart';
+import 'cuemap_design.dart';
 import 'service_flow_pdf.dart';
 import 'service_plan.dart' show serviceSongIds, parseServiceDate, serviceDateKey;
 
@@ -104,8 +107,8 @@ class _ServiceFlowState extends State<ServiceFlowPage>{
     if(busy||leaveDialog||!mounted)return;
     if(!dirty){Navigator.of(context).pop();return;}
     leaveDialog=true;
-    final action=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
-      title:const Text('Unsaved service flow'),
+    final action=await showDialog<String>(context:context,builder:(ctx)=>CueDialog(
+      title:const Text('Unsaved service flow'), icon: Icons.edit_note_rounded,
       content:const Text('Save the shared flow before leaving, or keep the previously saved version.'),
       actions:[
         TextButton(onPressed:()=>Navigator.pop(ctx,'keep'),child:const Text('Keep editing')),
@@ -161,8 +164,8 @@ class _ServiceFlowState extends State<ServiceFlowPage>{
         .eq('team_id',widget.teamId).inFilter('id',ids);
       if(!mounted||db.auth.currentUser?.id!=uid)return;
       final byId={for(final row in services)row['id'].toString():row};
-      final source=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
-        title:const Text('Copy another service flow'),
+      final source=await showDialog<String>(context:context,builder:(ctx)=>CueDialog(
+        title:const Text('Copy another service flow'), icon: Icons.copy_all_outlined,
         content:SizedBox(width:470,child:SingleChildScrollView(child:Column(
           mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             const Text('Replaces the current draft moments, timings and cues. Your current song order stays unchanged. Review before saving.'),
@@ -228,8 +231,7 @@ class _ServiceFlowState extends State<ServiceFlowPage>{
     final theme=Theme.of(context).textTheme;
     final count=items.where((i)=>!i.isSong).length;
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Text(serviceName,style:theme.headlineSmall),
-      const SizedBox(height:4),Text(date,style:theme.bodyMedium),
+      WorkspaceHeading(serviceName,large:true,subtitle:date),
       const SizedBox(height:12),
       Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         Wrap(spacing:16,runSpacing:12,crossAxisAlignment:WrapCrossAlignment.center,children:[
@@ -302,16 +304,16 @@ class _ServiceFlowState extends State<ServiceFlowPage>{
         if(widget.editable&&usable)TextButton(onPressed:busy||(!dirty&&flowRevision!=null)?null:save,
           child:Text(busy?'Please wait…':'Save flow')),
       ]),
-      body:loading?const Center(child:CircularProgressIndicator()):error!=null
+      body:loading?const CueMapLoading(label: 'Loading service flow…'):error!=null
       ?Center(child:Padding(padding:const EdgeInsets.all(20),child:Column(mainAxisSize:MainAxisSize.min,children:[
         const Text('Could not open service flow'),Text(error!,textAlign:TextAlign.center),
         const Text('Check your connection and Phase 16 migration.'),TextButton(onPressed:load,child:const Text('Retry')),
       ])))
       :Column(children:[
         if(busy)const LinearProgressIndicator(minHeight:3),
-        Expanded(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:1040),child:AbsorbPointer(
+        Expanded(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:1280),child:AbsorbPointer(
           absorbing:busy,child:ReorderableListView.builder(
-            padding:const EdgeInsets.fromLTRB(16,16,16,28),
+            padding:const EdgeInsets.fromLTRB(20,24,20,32),
             buildDefaultDragHandles:false,itemCount:items.length,
             header:overview(),
             footer:items.isEmpty?const Padding(padding:EdgeInsets.all(20),child:Text('No songs or service moments yet.',textAlign:TextAlign.center)):null,
@@ -348,7 +350,7 @@ class _FlowItemDialogState extends State<_FlowItemDialog>{
     final minutes=int.tryParse(duration.text.trim());
     final valid=(song||title.text.trim().isNotEmpty)&&
       (duration.text.trim().isEmpty||(minutes!=null&&minutes>=0&&minutes<=360));
-    return AlertDialog(
+    return CueDialog(
       title:Text(song?widget.songTitle??'Song':widget.item==null?'Add service moment':'Edit service moment'),
       content:SizedBox(width:450,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         if(!song)...[

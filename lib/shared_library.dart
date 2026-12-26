@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'main.dart' show CueMap, newSong;
+import 'cuemap_design.dart';
 
 class SharedLibrary extends StatefulWidget {
   final String teamId;
@@ -130,15 +131,12 @@ class _SharedLibraryState extends State<SharedLibrary> {
         ),
       ],
     ),
-    body: Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 900),
-        child: FutureBuilder<List<Map<String, dynamic>>>(
+    body: FutureBuilder<List<Map<String, dynamic>>>(
           future: rows,
           builder: (context, s) {
             if (s.hasError) return Center(child: Text('${s.error}'));
             if (!s.hasData)
-              return const Center(child: CircularProgressIndicator());
+              return const CueMapLoading(label: 'Loading song library…');
             final items = s.data!.where((r) {
               final d = song(r);
               return '${d['title']} ${d['artist']} ${d['key']}'
@@ -156,24 +154,15 @@ class _SharedLibraryState extends State<SharedLibrary> {
                 ..clear()
                 ..addAll(ordered);
             }
-            return ListView(
-              padding: const EdgeInsets.all(24),
-              children: [
-                Text(
-                  widget.editable ? 'Shared arrangements' : 'View-only access',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 12),
+            return WorkspacePage(maxWidth: 1350, children: [
+                WorkspaceHeading('Song library', large: true,
+                  subtitle: '${items.length} ${items.length == 1 ? 'arrangement' : 'arrangements'}${widget.editable ? '' : ' · View-only access'}',
+                  action: widget.editable ? FilledButton.icon(onPressed: () => open(),
+                    icon: const Icon(Icons.add), label: const Text('New song')) : null),
+                const SizedBox(height: 22),
                 Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
+                  spacing: 8, runSpacing: 8,
                   children: [
-                    if (widget.editable)
-                      FilledButton.icon(
-                        onPressed: () => open(),
-                        icon: const Icon(Icons.add),
-                        label: const Text('New song'),
-                      ),
                     OutlinedButton.icon(
                       onPressed: () => setState(() => grid = !grid),
                       icon: Icon(grid ? Icons.view_list : Icons.grid_view),
@@ -207,9 +196,8 @@ class _SharedLibraryState extends State<SharedLibrary> {
                       children: [
                         for (final r in items)
                           SizedBox(
-                            width: box.maxWidth >= 560
-                                ? (box.maxWidth - 12) / 2
-                                : box.maxWidth,
+                            width: box.maxWidth >= 960 ? (box.maxWidth - 24) / 3
+                                : box.maxWidth >= 560 ? (box.maxWidth - 12) / 2 : box.maxWidth,
                             child: Card(
                               child: InkWell(
                                 onTap: () => open(r),
@@ -252,30 +240,37 @@ class _SharedLibraryState extends State<SharedLibrary> {
                       ],
                     ),
                   ),
-                if (!grid)
-                  for (final r in items)
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.music_note),
-                        title: Text('${song(r)['title']}'),
-                        subtitle: Text(
-                          '${song(r)['artist']} • ${song(r)['key']} • ${song(r)['tempo']} BPM • Rev ${r['revision']}',
-                        ),
-                        onTap: () => open(r),
-                        trailing: widget.editable
-                            ? IconButton(
-                                onPressed: () => open(r, true),
-                                icon: const Icon(Icons.copy),
-                                tooltip: 'Duplicate song',
-                              )
-                            : const Icon(Icons.chevron_right),
-                      ),
-                    ),
-              ],
-            );
+                if (!grid && items.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  WorkspacePanel(padding: const EdgeInsets.all(4), child: Column(children: [
+                    for (var i = 0; i < items.length; i++) ...[
+                      if (i > 0) const Divider(height: 1, indent: 14, endIndent: 14),
+                      _songRow(items[i]),
+                    ],
+                  ])),
+                ],
+              ]);
           },
         ),
-      ),
-    ),
   );
+
+  Widget _songRow(Map<String, dynamic> r) {
+    final data = song(r);
+    final colors = Theme.of(context).colorScheme;
+    final key = '${data['key'] ?? ''}'.trim();
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      leading: Container(width: 42, height: 42, alignment: Alignment.center,
+        decoration: BoxDecoration(color: colors.primaryContainer, borderRadius: BorderRadius.circular(9)),
+        child: key.isEmpty ? Icon(Icons.music_note_outlined, color: colors.onPrimaryContainer)
+          : Text(key, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: colors.onPrimaryContainer, fontWeight: FontWeight.w700))),
+      title: Text('${data['title']}', style: Theme.of(context).textTheme.titleMedium),
+      subtitle: Text('${data['artist']} · ${data['tempo']} BPM · Rev ${r['revision']}'),
+      onTap: () => open(r),
+      trailing: widget.editable
+        ? IconButton(onPressed: () => open(r, true), icon: const Icon(Icons.copy_outlined), tooltip: 'Duplicate song')
+        : const Icon(Icons.chevron_right),
+    );
+  }
 }

@@ -5,10 +5,10 @@
 // 'flutter create' template.
 
 // The application's name. By default this is also the title of the Flutter window.
-PRODUCT_NAME = cuemap
+PRODUCT_NAME = CueMap Pro
 
 // The application's bundle identifier
 PRODUCT_BUNDLE_IDENTIFIER = com.cuemap.cuemap
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 com.cuemap. All rights reserved.
+PRODUCT_COPYRIGHT = © 2026 Blessing Musona and Flaqo Studios. All rights reserved.

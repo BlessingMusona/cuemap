@@ -1,4 +1,9 @@
 import 'cuemap_theme.dart';
+import 'cuemap_design.dart';
+import 'app_info.dart';
+import 'account_status_dialog.dart';
+import 'home_dashboard.dart';
+import 'service_flow.dart';
 export 'cuemap_theme.dart' show portalTheme;
 
 import 'dart:async';
@@ -9,6 +14,8 @@ import 'setlists.dart';
 import 'scheduling.dart';
 
 import 'package:flutter/material.dart';
+
+import 'cue_dialogs.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 final db = Supabase.instance.client;
@@ -85,12 +92,14 @@ class _AccountGateState extends State<AccountGate> {
       );
     }
     return MaterialApp(
+      title: cueMapAppName,
       debugShowCheckedModeBanner: false,
       theme: portalTheme(),
+      darkTheme: portalTheme(Brightness.dark),
       home: Scaffold(
         body: Center(
           child: loading
-              ? const CircularProgressIndicator()
+              ? const CueMapLoading(label: 'Preparing your account…', size: 104)
               : error != null
               ? Column(
                   mainAxisSize: MainAxisSize.min,
@@ -194,13 +203,9 @@ class _LoginState extends State<Login> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Icon(
-                Icons.library_music,
-                size: 48,
-                color: Color(0xff234d9b),
-              ),
-              const Text(
-                'CueMap',
+              const Center(child: CueWaveLogo(size: 80)),
+              const SizedBox(height: 12),
+              const CueMapWordmark(
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 36, fontWeight: FontWeight.bold),
               ),
@@ -239,7 +244,7 @@ class _LoginState extends State<Login> {
                   padding: const EdgeInsets.all(8),
                   child: Text(
                     error!,
-                    style: const TextStyle(color: Colors.red),
+                    style: TextStyle(color: Theme.of(context).colorScheme.error),
                   ),
                 ),
               const SizedBox(height: 20),
@@ -309,164 +314,232 @@ class Portal extends StatefulWidget {
 
 class _PortalState extends State<Portal> {
   bool _personalOpening = false;
+  bool _desktopNavigating = false;
+  bool? _sidebarCompact;
+  final _navigatorKey = GlobalKey<NavigatorState>();
+  late final WorkspaceRouteTracker _routes = WorkspaceRouteTracker(onChanged: () {
+    // Navigator can report its initial route during build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() {});
+    });
+  });
   int page = 0;
   ThemeMode mode = ThemeMode.system;
   // Keep the approved-session MaterialApp and navigator mounted. Personal
   // roadmaps are a normal route, not a second app replacing the dashboard.
   Future<void> _openPersonalWorkspace(BuildContext context) async {
     if (_personalOpening || !mounted) return;
-    _personalOpening = true;
+    setState(() => _personalOpening = true);
     try {
       await openPersonalRoadmapsRoute(
         context,
         (back) => widget.workspace(widget.profile['id'] as String, back),
       );
     } finally {
-      _personalOpening = false;
-      if (mounted) setState(() => page = 0);
+      if (mounted) setState(() => _personalOpening = false);
+    }
+  }
+
+  Future<void> _selectDesktop(int index) async {
+    if (_desktopNavigating || !mounted) return;
+    final navigator = _navigatorKey.currentState;
+    if (navigator == null || _routes.top is PopupRoute<dynamic>) return;
+    if (index == 5 && _personalOpening) return;
+    _desktopNavigating = true;
+    try {
+      if (!await _routes.returnToRoot(navigator) || !mounted) return;
+      if (index == 5) {
+        // Do not keep the select lock while the personal route is open.
+        unawaited(_openPersonalWorkspace(navigator.context));
+      } else {
+        setState(() => page = index == 4 ? 5 : index == 6 ? 4 : index);
+      }
+    } finally {
+      _desktopNavigating = false;
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final owner = widget.profile['is_owner'] == true;
-    final labels = ['Home', 'Services', 'Songs', 'Teams', 'More'];
-    final icons = [
-      Icons.home_outlined,
-      Icons.event_outlined,
-      Icons.library_music_outlined,
-      Icons.groups_outlined,
-      Icons.settings_outlined,
+    final name = '${widget.profile['display_name'] ?? 'Account'}';
+    const destinations = [
+      WorkspaceDestination('Home', Icons.home_outlined),
+      WorkspaceDestination('Services', Icons.event_outlined),
+      WorkspaceDestination('Songs', Icons.library_music_outlined),
+      WorkspaceDestination('Teams', Icons.groups_outlined),
+      WorkspaceDestination('More', Icons.settings_outlined),
     ];
+    const mobileDestinations = [
+      WorkspaceDestination('Home', Icons.home_outlined),
+      WorkspaceDestination('Services', Icons.event_outlined),
+      WorkspaceDestination('Songs', Icons.library_music_outlined),
+      WorkspaceDestination('Live', Icons.sensors),
+      WorkspaceDestination('More', Icons.more_horiz),
+    ];
+    final sections = [
+      ...destinations.take(4),
+      const WorkspaceDestination('Settings & tools', Icons.settings_outlined),
+      const WorkspaceDestination('Live worship', Icons.sensors),
+    ];
+    final desktopDestinations = [
+      ...destinations.take(4),
+      const WorkspaceDestination('Live worship', Icons.sensors),
+      const WorkspaceDestination('Personal', Icons.edit_note),
+      const WorkspaceDestination('Settings', Icons.settings_outlined),
+    ];
+    void select(int value) => setState(() => page = value);
     return MaterialApp(
+      title: cueMapAppName,
       debugShowCheckedModeBanner: false,
       theme: portalTheme(),
       darkTheme: portalTheme(Brightness.dark),
       themeMode: mode,
-      home: LayoutBuilder(
-        builder: (context, constraints) {
-          final wide = constraints.maxWidth >= 800;
-          final content = page == 4
-              ? ListView(
-                  padding: const EdgeInsets.all(24),
-                  children: [
-                    Text(
-                      'More',
-                      style: Theme.of(context).textTheme.headlineMedium,
-                    ),
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.settings_outlined),
-                        title: const Text('Account settings'),
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => Scaffold(
-                              appBar: AppBar(title: const Text('Settings')),
-                              body: AccountSettings(profile: widget.profile),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (owner)
-                      Card(
-                        child: ListTile(
-                          leading: const Icon(
-                            Icons.admin_panel_settings_outlined,
-                          ),
-                          title: const Text('Owner Studio'),
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => Scaffold(
-                                appBar: AppBar(
-                                  title: const Text('Owner Studio'),
-                                ),
-                                body: const OwnerStudio(),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.edit_note),
-                        title: const Text('Personal roadmaps'),
-                        subtitle: const Text('Your device-only song library and settings'),
-                        onTap: () => _openPersonalWorkspace(context),
-                      ),
-                    ),
-                  ],
-                )
-              : Teams(
-                  key: ValueKey(page),
-                  profile: widget.profile,
-                  section: page,
-                  openLocal: () => _openPersonalWorkspace(context),
-                );
-          return Scaffold(
-            appBar: AppBar(
-              title: const Text(
-                'CueMap',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              actions: [
-                if (owner)
-                  const Icon(Icons.workspace_premium, color: Colors.amber),
-                if (wide)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Center(
-                      child: Text(
-                        '${widget.profile['display_name']}${owner ? ' (Owner)' : ''}',
-                      ),
-                    ),
-                  ),
-                PopupMenuButton<ThemeMode>(
-                  tooltip: 'Appearance',
-                  icon: const Icon(Icons.contrast),
-                  onSelected: (v) => setState(() => mode = v),
-                  itemBuilder: (_) => [
-                    for (final v in ThemeMode.values)
-                      PopupMenuItem(value: v, child: Text(v.name)),
-                  ],
-                ),
-                IconButton(
-                  onPressed: widget.logout,
-                  icon: const Icon(Icons.logout),
-                  tooltip: 'Sign out',
-                ),
-              ],
+      navigatorKey: _navigatorKey,
+      navigatorObservers: [_routes],
+      builder: (context, child) => WorkspaceShell(
+        sidebar: (width) {
+          final top = _routes.top;
+          return Stack(children: [
+            WorkspaceSidebar(
+              title: cueMapAppName,
+              width: width,
+              compact: _sidebarCompact ?? workspaceCompactRail(width),
+              onCompactChanged: (value) => setState(() => _sidebarCompact = value),
+              destinations: desktopDestinations,
+              bottomDestinationIndex: desktopDestinations.length - 1,
+              selectedIndex: _personalOpening ? 5
+                  : const ['/about', '/share', '/account-settings', '/owner-studio'].contains(top?.settings.name) ? 6
+                  : page == 5 ? 4 : page == 4 ? 6 : page,
+              onSelected: (index) => unawaited(_selectDesktop(index)),
             ),
-            body: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1320),
-                child: content,
-              ),
-            ),
-            bottomNavigationBar: Material(
-              color: Theme.of(context).colorScheme.surface,
-              child: Center(
-                heightFactor: 1,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 680),
-                  child: NavigationBar(
-                    backgroundColor: Theme.of(context).colorScheme.surface,
-                    selectedIndex: page,
-                    onDestinationSelected: (i) => setState(() => page = i),
-                    destinations: [
-                      for (var i = 0; i < labels.length; i++)
-                        NavigationDestination(
-                          icon: Icon(icons[i]),
-                          label: labels[i],
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          );
+            // Dialog routes live in the content Navigator. Continue their
+            // barrier over the persistent sidebar without hiding the logo.
+            if (top is RawDialogRoute<dynamic>)
+              Positioned.fill(child: AbsorbPointer(
+                child: ColoredBox(color: top.barrierColor ?? Colors.transparent),
+              )),
+          ]);
         },
+        child: child ?? const SizedBox.shrink(),
       ),
+      home: Builder(builder: (context) {
+        final desktop = WorkspaceShellScope.hasDesktopSidebar(context);
+        Future<void> openSettings() async {
+          await Navigator.of(context).push(MaterialPageRoute(
+            settings: const RouteSettings(name: '/account-settings'),
+            builder: (_) => Scaffold(
+              appBar: AppBar(title: const Text('Settings')),
+              body: AccountSettings(profile: widget.profile),
+            ),
+          ));
+          if (mounted) setState(() {});
+        }
+        final content = page == 4
+            ? WorkspacePage(maxWidth: 1050, children: [
+                const WorkspaceHeading('Settings & tools', large: true,
+                  subtitle: 'Manage your account, appearance and personal library.'),
+                const SizedBox(height: 24),
+                const WorkspaceHeading('Account'),
+                const SizedBox(height: 10),
+                WorkspacePanel(
+                  padding: const EdgeInsets.all(4),
+                  child: Column(children: [
+                    WorkspaceAction(icon: Icons.person_outline, title: 'Account settings',
+                      subtitle: '${widget.profile['display_name'] ?? 'Account'}${owner ? ' · Owner' : ''}', onTap: openSettings),
+                    const Divider(height: 1, indent: 14, endIndent: 14),
+                    ListTile(
+                      leading: const WorkspaceGlyph(Icons.contrast),
+                      title: const Text('Appearance'),
+                      subtitle: const Text('Choose your theme'),
+                      trailing: DropdownButton<ThemeMode>(
+                        value: mode,
+                        underline: const SizedBox.shrink(),
+                        onChanged: (value) { if (value != null) setState(() => mode = value); },
+                        items: const [
+                          DropdownMenuItem(value: ThemeMode.system, child: Text('System')),
+                          DropdownMenuItem(value: ThemeMode.light, child: Text('Light')),
+                          DropdownMenuItem(value: ThemeMode.dark, child: Text('Dark')),
+                        ],
+                      ),
+                    ),
+                  ]),
+                ),
+                const SizedBox(height: 24),
+                const WorkspaceHeading('Workspace'),
+                const SizedBox(height: 10),
+                WorkspacePanel(padding: const EdgeInsets.all(4), child: Column(children: [
+                  if (!desktop) ...[
+                    WorkspaceAction(icon: Icons.groups_outlined, title: 'Worship teams',
+                      subtitle: 'Team members and administration', onTap: () => select(3)),
+                    const Divider(height: 1, indent: 14, endIndent: 14),
+                  ],
+                  WorkspaceAction(icon: Icons.sensors, title: 'Live worship',
+                    subtitle: 'Choose a service for live performance', onTap: () => select(5)),
+                  const Divider(height: 1, indent: 14, endIndent: 14),
+                  WorkspaceAction(icon: Icons.edit_note, title: 'Personal roadmaps',
+                    subtitle: 'Your device-only song library and settings',
+                    onTap: () => _openPersonalWorkspace(context)),
+                  if (owner) ...[
+                    const Divider(height: 1, indent: 14, endIndent: 14),
+                    WorkspaceAction(
+                      icon: Icons.admin_panel_settings_outlined,
+                      title: 'Owner Studio', subtitle: 'Manage platform accounts and approvals',
+                      onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                        settings: const RouteSettings(name: '/owner-studio'),
+                        builder: (_) => Scaffold(
+                          appBar: AppBar(title: const Text('Owner Studio')),
+                          body: const OwnerStudio(),
+                        ),
+                      )),
+                    ),
+                  ],
+                ])),
+                const SizedBox(height: 24),
+                const WorkspaceHeading('Help & information'),
+                const SizedBox(height: 10),
+                WorkspacePanel(padding: const EdgeInsets.all(4), child: Column(children: [
+                  WorkspaceAction(icon: Icons.share_outlined, title: 'Share $cueMapAppName',
+                    subtitle: 'Share the app with your friends and team',
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute(settings: const RouteSettings(name: '/share'), builder: (_) => const ShareCueMapPage()))),
+                  const Divider(height: 1, indent: 14, endIndent: 14),
+                  WorkspaceAction(icon: Icons.info_outline, title: 'About $cueMapAppName',
+                    subtitle: 'App information, version and copyright',
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute(settings: const RouteSettings(name: '/about'), builder: (_) => const AboutCueMapPage()))),
+                ])),
+              ])
+            : Teams(
+                key: ValueKey(page),
+                profile: widget.profile,
+                section: page,
+                openLocal: () => _openPersonalWorkspace(context),
+                onNavigate: select,
+              );
+        return Scaffold(
+              key: const ValueKey('portal-main'),
+              appBar: WorkspaceTopBar(
+                title: sections[page].label,
+                sectionIcon: sections[page].icon,
+                appName: cueMapAppName,
+                desktop: desktop,
+                accountName: name,
+                isOwner: owner,
+                mode: mode,
+                onAppearanceChanged: (value) => setState(() => mode = value),
+                onAccountSettings: openSettings,
+                onSignOut: widget.logout,
+                onShare: () => Navigator.of(context).push(MaterialPageRoute(
+                  settings: const RouteSettings(name: '/share'),
+                  builder: (_) => const ShareCueMapPage(),
+                )),
+              ),
+              body: content,
+              bottomNavigationBar: desktop ? null : WorkspaceBottomNav(
+                destinations: mobileDestinations,
+                selectedIndex: mobileNavigationIndex(page),
+                onSelected: (index) => select(mobileNavigationPage(index))),
+            );
+      }),
     );
   }
 }
@@ -474,12 +547,14 @@ class _PortalState extends State<Portal> {
 class Teams extends StatefulWidget {
   final VoidCallback openLocal;
   final int section;
+  final ValueChanged<int>? onNavigate;
   final Map<String, dynamic> profile;
   const Teams({
     super.key,
     required this.openLocal,
     required this.profile,
     this.section = 0,
+    this.onNavigate,
   });
   @override
   State<Teams> createState() => _TeamsState();
@@ -522,8 +597,8 @@ class _TeamsState extends State<Teams> {
     final c = TextEditingController();
     final name = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Create worship team'),
+      builder: (ctx) => CueDialog(
+        title: const Text('Create worship team'), icon: Icons.group_add_outlined,
         content: TextField(
           controller: c,
           decoration: const InputDecoration(labelText: 'Team name'),
@@ -557,6 +632,26 @@ class _TeamsState extends State<Teams> {
     refresh();
   }
 
+  bool administrator(Map t, List members) =>
+      widget.profile['is_owner'] == true ||
+      members.any((m) => m['team_id'] == t['id'] && m['permission'] == 'admin');
+
+  Future<void> newService(List teams, List members) async {
+    final available = teams.where((t) => editable(t as Map, members)).toList();
+    if (available.isEmpty) return;
+    final Map? t = available.length == 1 ? available.first as Map
+      : await showDialog<Map>(context: context, builder: (ctx) => CueChoiceDialog(
+        title: const Text('Choose a team'), icon: Icons.groups_outlined,
+        children: [
+          for (final team in available)
+            CueChoiceTile(onTap: () => Navigator.pop(ctx, team), title: '${team['name']}', icon: Icons.groups_outlined),
+        ],
+      ));
+    if (t == null || !mounted) return;
+    await createTeamService(context, t['id'].toString());
+    refresh();
+  }
+
   bool editable(Map t, List members) =>
       widget.profile['is_owner'] == true ||
       members.any(
@@ -564,7 +659,7 @@ class _TeamsState extends State<Teams> {
             m['team_id'] == t['id'] &&
             ['admin', 'editor'].contains(m['permission']),
       );
-  Future<void> choose(List teams, List members, bool sets) async {
+  Future<void> choose(List teams, List members, bool sets, {bool calendar = false}) async {
     if (teams.isEmpty) {
       await create();
       return;
@@ -573,13 +668,12 @@ class _TeamsState extends State<Teams> {
         ? teams.first as Map
         : await showDialog<Map>(
             context: context,
-            builder: (ctx) => SimpleDialog(
-              title: const Text('Choose worship team'),
+            builder: (ctx) => CueChoiceDialog(
+              title: const Text('Choose worship team'), icon: Icons.groups_outlined,
               children: [
                 for (final team in teams)
-                  SimpleDialogOption(
-                    onPressed: () => Navigator.pop(ctx, team),
-                    child: Text('${team['name']}'),
+                  CueChoiceTile(
+                    onTap: () => Navigator.pop(ctx, team), title: '${team['name']}', icon: Icons.groups_outlined,
                   ),
               ],
             ),
@@ -590,6 +684,7 @@ class _TeamsState extends State<Teams> {
           ? TeamSetlists(
               teamId: t['id'].toString(),
               editable: editable(t, members),
+              initialCalendar: calendar,
             )
           : SharedLibrary(
               teamId: t['id'].toString(),
@@ -598,7 +693,7 @@ class _TeamsState extends State<Teams> {
     );
   }
 
-  Future<void> chooseScheduling(List teams,{bool inbox=false}) async {
+  Future<void> chooseScheduling(List teams,{bool inbox=false, bool personal=false}) async {
     if (teams.isEmpty) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Join or create a worship team first.')),
@@ -609,19 +704,18 @@ class _TeamsState extends State<Teams> {
         ? teams.first as Map
         : await showDialog<Map>(
             context: context,
-            builder: (ctx) => SimpleDialog(
-              title: const Text('Choose worship team'),
+            builder: (ctx) => CueChoiceDialog(
+              title: const Text('Choose worship team'), icon: Icons.groups_outlined,
               children: [
                 for (final t in teams)
-                  SimpleDialogOption(
-                    onPressed: () => Navigator.pop(ctx, t),
-                    child: Text('${t['name']}'),
+                  CueChoiceTile(
+                    onTap: () => Navigator.pop(ctx, t), title: '${t['name']}', icon: Icons.groups_outlined,
                   ),
               ],
             ),
           );
     if (team != null && mounted) {
-      await go(TeamSchedulingPage(teamId: team['id'].toString(),openInbox:inbox));
+      await go(TeamSchedulingPage(teamId: team['id'].toString(),openInbox:inbox,personalSchedule:personal));
     }
   }
 
@@ -632,446 +726,297 @@ class _TeamsState extends State<Teams> {
     return null;
   }
 
-  Widget action(
-    IconData icon,
-    String title,
-    String subtitle,
-    VoidCallback tap,
-  ) => Card(
-    child: ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      leading: Icon(
-        icon,
-        size: 28,
-        color: Theme.of(context).colorScheme.primary,
-      ),
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-      subtitle: Text(subtitle),
-      trailing: const Icon(Icons.chevron_right),
-      onTap: tap,
-    ),
-  );
-  Widget heading(String title) => Padding(
-    padding: const EdgeInsets.only(top: 22, bottom: 8),
-    child: Text(
-      title,
-      style: Theme.of(context).textTheme.titleLarge
-          ?.copyWith(fontWeight: FontWeight.bold),
-    ),
-  );
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final first = '${widget.profile['display_name'] ?? 'there'}'
-        .trim()
-        .split(' ')
-        .first;
+    final colors = theme.colorScheme;
+    final local = MaterialLocalizations.of(context);
     return FutureBuilder<Map<String, dynamic>>(
       future: data,
-      builder: (context, s) {
-        final d = s.data;
-        final teams = (d?['teams'] as List?) ?? [];
-        final members = (d?['members'] as List?) ?? [];
-        final services = (d?['services'] as List?) ?? [];
-        final colors = theme.colorScheme;
-        final localizations = MaterialLocalizations.of(context);
-        Widget panel(Widget child) => Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: colors.outlineVariant),
-          ),
-          child: child,
-        );
-        Widget stat(IconData icon, String label, String value, Color tint) =>
-            panel(
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: tint.withValues(alpha: .12),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(icon, color: tint),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          value,
-                          style: theme.textTheme.headlineSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        Text(label, style: theme.textTheme.bodySmall),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            );
-        Widget serviceCard(Map service, bool featured) {
+      builder: (context, snapshot) {
+        final d = snapshot.data;
+        if (d == null) {
+          if (snapshot.hasError) {
+            return WorkspacePage(children: [
+              WorkspacePanel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const WorkspaceHeading('Could not load your workspace',
+                  subtitle: 'Check your connection and try again.'),
+                const SizedBox(height: 10),
+                Text('${snapshot.error}', style: theme.textTheme.bodySmall),
+                const SizedBox(height: 12),
+                FilledButton.icon(onPressed: refresh, icon: const Icon(Icons.refresh), label: const Text('Try again')),
+                TextButton(onPressed: widget.openLocal, child: const Text('Open personal roadmaps')),
+              ])),
+            ]);
+          }
+          return const CueMapLoading();
+        }
+        final teams = d['teams'] as List;
+        final members = d['members'] as List;
+        final services = d['services'] as List;
+
+        String teamName(Map service) => '${findTeam(teams, service['team_id'])?['name'] ?? 'Worship team'}';
+        int songs(Map service) => (service['song_ids'] as List?)?.length ?? 0;
+        String songCount(Map service) => '${songs(service)} ${songs(service) == 1 ? 'song' : 'songs'}';
+        Future<void> openService(Map service) async {
+          final t = findTeam(teams, service['team_id']);
+          if (t == null) return;
+          await openTeamService(context, t['id'].toString(), service['id'].toString(), editable(t, members));
+          refresh();
+        }
+        Widget serviceRow(Map service) {
+          final date = DateTime.tryParse('${service['service_date']}');
+          return ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            leading: Container(
+              width: 46, height: 48,
+              decoration: BoxDecoration(color: colors.primaryContainer, borderRadius: BorderRadius.circular(8)),
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Text(date == null ? '—' : '${date.day}', style: theme.textTheme.titleLarge?.copyWith(color: colors.onPrimaryContainer)),
+                Text(date == null ? '' : const ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][date.month - 1],
+                  maxLines: 1, style: theme.textTheme.labelSmall?.copyWith(color: colors.onPrimaryContainer)),
+              ]),
+            ),
+            title: Text('${service['name']}', style: theme.textTheme.titleMedium, maxLines: 2, overflow: TextOverflow.ellipsis),
+            subtitle: Text('${teamName(service)} · ${songCount(service)}${date == null ? '' : '\n${local.formatFullDate(date)}'}'),
+            trailing: const Icon(Icons.chevron_right, size: 20),
+            onTap: findTeam(teams, service['team_id']) == null ? null : () => openService(service),
+          );
+        }
+        Widget nextService(Map service) {
           final date = DateTime.tryParse('${service['service_date']}');
           final t = findTeam(teams, service['team_id']);
-          final count = (service['song_ids'] as List?)?.length ?? 0;
-          Future<void> open() async {
-            if (t != null) {
-              await openTeamService(
-                context,
-                t['id'].toString(),
-                service['id'].toString(),
-                editable(t, members),
-              );
-              refresh();
-            }
-          }
-
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(16),
-              onTap: t == null ? null : open,
-              child: panel(
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (featured)
-                      Text(
-                        'NEXT SERVICE',
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: colors.primary,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 1.2,
-                        ),
-                      ),
-                    if (featured) const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        Container(
-                          width: 66,
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          decoration: BoxDecoration(
-                            color: colors.primaryContainer,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Column(
-                            children: [
-                              Text(
-                                date == null
-                                    ? '—'
-                                    : localizations
-                                          .formatMonthYear(date)
-                                          .split(' ')
-                                          .first
-                                          .toUpperCase(),
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: colors.onPrimaryContainer,
-                                ),
-                              ),
-                              Text(
-                                date == null ? '—' : '${date.day}',
-                                style: theme.textTheme.headlineMedium?.copyWith(
-                                  color: colors.onPrimaryContainer,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 16),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '${service['name']}',
-                                style: theme.textTheme.titleLarge?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '${t?['name'] ?? 'Worship team'} • $count ${count == 1 ? 'song' : 'songs'}',
-                              ),
-                              if (date != null)
-                                Text(
-                                  localizations.formatFullDate(date),
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                            ],
-                          ),
-                        ),
-                        if (!featured)
-                          IconButton(
-                            onPressed: open,
-                            icon: const Icon(Icons.chevron_right),
-                          ),
-                      ],
-                    ),
-                    if (featured) ...[
-                      const SizedBox(height: 20),
-                      FilledButton.icon(
-                        onPressed: t == null ? null : open,
-                        icon: const Icon(Icons.event_note),
-                        label: const Text('Open service'),
-                      ),
-                    ],
-                  ],
-                ),
+          final now = DateTime.now();
+          final days = date == null ? null : DateTime.utc(date.year, date.month, date.day)
+              .difference(DateTime.utc(now.year, now.month, now.day)).inDays;
+          final timing = days == null ? 'Date unavailable' : days == 0 ? 'Today'
+              : days == 1 ? 'Tomorrow' : 'In $days days';
+          return WorkspacePanel(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              Expanded(child: Text('Next service', style: theme.textTheme.labelLarge?.copyWith(color: colors.primary))),
+              Text(timing, style: theme.textTheme.labelLarge?.copyWith(color: colors.onSurfaceVariant)),
+            ]),
+            const SizedBox(height: 16),
+            Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+              Container(width: 60, height: 68, alignment: Alignment.center,
+                decoration: BoxDecoration(color: colors.primaryContainer, borderRadius: BorderRadius.circular(10)),
+                child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Text(date == null ? '—' : const ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][date.month - 1].toUpperCase(),
+                    style: theme.textTheme.labelSmall?.copyWith(color: colors.onPrimaryContainer)),
+                  Text(date == null ? '—' : '${date.day}', style: theme.textTheme.headlineMedium?.copyWith(color: colors.onPrimaryContainer)),
+                ]),
               ),
+              const SizedBox(width: 16),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('${service['name']}', style: theme.textTheme.headlineSmall, maxLines: 3, overflow: TextOverflow.ellipsis),
+                const SizedBox(height: 5),
+                Text(teamName(service), style: theme.textTheme.titleMedium),
+                const SizedBox(height: 4),
+                Text(date == null ? 'Date unavailable' : local.formatFullDate(date),
+                  style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant)),
+              ])),
+            ]),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: colors.surfaceContainerHighest, borderRadius: BorderRadius.circular(8)),
+              child: Row(children: [
+                Icon(Icons.library_music_outlined, color: colors.primary),
+                const SizedBox(width: 10),
+                Expanded(child: Text(songs(service) == 0
+                    ? 'No songs have been added to this service.'
+                    : '${songCount(service)} in the planned setlist.',
+                    style: theme.textTheme.bodyMedium)),
+              ]),
+            ),
+            const Divider(height: 20),
+            Wrap(spacing: 10, runSpacing: 8, children: [
+              FilledButton.icon(onPressed: t == null ? null : () => openService(service),
+                icon: const Icon(Icons.arrow_forward, size: 18), label: const Text('Open service')),
+              OutlinedButton.icon(onPressed: t == null ? null : () => go(ServiceSchedulingPage(
+                teamId: t['id'].toString(), serviceId: service['id'].toString())),
+                icon: const Icon(Icons.groups_outlined, size: 18), label: const Text('Team schedule')),
+              OutlinedButton.icon(onPressed: t == null ? null : () => go(ServiceFlowPage(
+                teamId: t['id'].toString(), serviceId: service['id'].toString(), editable: editable(t, members))),
+                icon: const Icon(Icons.view_agenda_outlined, size: 18), label: const Text('Service flow')),
+            ]),
+          ]));
+        }
+
+        Widget group(List<Widget> rows) => WorkspacePanel(
+          padding: const EdgeInsets.all(4),
+          child: Column(children: [
+            for (var i = 0; i < rows.length; i++) ...[
+              if (i > 0) const Divider(height: 1, indent: 14, endIndent: 14),
+              rows[i],
+            ],
+          ]),
+        );
+        Widget empty(IconData icon, String title, String description, Widget action) =>
+          WorkspacePanel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            WorkspaceGlyph(icon), const SizedBox(height: 10),
+            Text(title, style: theme.textTheme.titleMedium),
+            const SizedBox(height: 5),
+            Text(description, style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant)),
+            const SizedBox(height: 10), action,
+          ]));
+        Widget serviceList(List rows) => group([for (final r in rows) serviceRow(r as Map)]);
+        Widget teamList() => teams.isEmpty
+          ? empty(Icons.groups_outlined, 'No worship teams', 'Create your first team to plan services together.',
+              TextButton.icon(onPressed: create, icon: const Icon(Icons.add), label: const Text('Create team')))
+          : group([
+              for (final t in teams)
+                WorkspaceAction(
+                  icon: Icons.groups_outlined,
+                  title: '${t['name']}',
+                  subtitle: editable(t, members) ? 'Manage songs and services' : 'View songs and services',
+                  onTap: () => go(TeamWorkspace(team: Map<String, dynamic>.from(t))),
+                ),
+            ]);
+        Widget scheduleLinks() => group([
+          WorkspaceAction(icon: Icons.event_available_outlined, title: 'Team scheduling',
+            subtitle: 'Calendar, assignments and service readiness', onTap: () => chooseScheduling(teams)),
+          WorkspaceAction(icon: Icons.notifications_none, title: 'Scheduling inbox',
+            subtitle: 'Invitations and service changes', onTap: () => chooseScheduling(teams, inbox: true)),
+        ]);
+        Widget noServices() => empty(Icons.event_outlined, 'No upcoming services',
+          'Plan a service for your next gathering.',
+          TextButton.icon(onPressed: () => choose(teams, members, true), icon: const Icon(Icons.arrow_forward), label: const Text('Open setlists')));
+        final futureServices = services.skip(1).take(6).toList();
+        final adminTeams = teams.where((t) => administrator(t as Map, members)).toList();
+        final canCreate = teams.any((t) => editable(t as Map, members));
+        final agenda = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          WorkspaceHeading('Service agenda', action: TextButton(
+            onPressed: () => widget.onNavigate?.call(1),
+            child: const Text('All services'))),
+          const SizedBox(height: 10),
+          if (futureServices.isEmpty)
+            WorkspacePanel(child: Text('No additional upcoming services.', style: theme.textTheme.bodyMedium))
+          else serviceList(futureServices),
+        ]);
+        final workspace = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          WorkspaceHeading('My worship teams', action: TextButton(
+            onPressed: () => widget.onNavigate?.call(3),
+            child: const Text('All teams'),
+          )),
+          const SizedBox(height: 10),
+          if (teams.isEmpty)
+            empty(Icons.groups_outlined, 'No worship teams', 'Create a team to plan together.',
+              TextButton.icon(onPressed: create, icon: const Icon(Icons.add), label: const Text('New team')))
+          else group([
+            for (final t in teams.take(4))
+              WorkspaceAction(icon: Icons.groups_outlined, title: '${t['name']}',
+                subtitle: administrator(t, members) ? 'Team management' : 'Team workspace',
+                onTap: () => go(TeamWorkspace(team: Map<String, dynamic>.from(t), initialPeople: administrator(t, members)))),
+          ]),
+        ]);
+        final withoutSongs = services.where((service) => songs(service as Map) == 0).toList();
+        final attention = withoutSongs.isEmpty ? null : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const WorkspaceHeading('Setlist preparation'),
+          const SizedBox(height: 10),
+          WorkspacePanel(padding: const EdgeInsets.all(4),
+            child: WorkspaceAction(icon: Icons.playlist_add_outlined,
+              title: '${withoutSongs.length} ${withoutSongs.length == 1 ? 'service' : 'services'} without songs',
+              subtitle: 'Review the next unplanned setlist',
+              onTap: findTeam(teams, withoutSongs.first['team_id']) == null
+                  ? null : () => openService(withoutSongs.first as Map),
+            )),
+        ]);
+        final calendarServices = <DashboardCalendarService>[];
+        for (final record in services) {
+          final service = record as Map;
+          final date = DateTime.tryParse('${service['service_date']}');
+          if (date == null) continue;
+          calendarServices.add(DashboardCalendarService(
+            name: '${service['name']}', team: teamName(service), date: date,
+            onOpen: findTeam(teams, service['team_id']) == null ? null : () => openService(service),
+          ));
+        }
+        final displayName = '${widget.profile['display_name'] ?? ''}'.trim();
+        final firstName = displayName.isEmpty ? '' : displayName.split(RegExp(r'\s+')).first;
+
+        if (widget.section == 0) {
+          return RefreshIndicator(
+            onRefresh: () async { refresh(); try { await data; } catch (_) { /* FutureBuilder displays the error. */ } },
+            child: HomeDashboard(
+              status: snapshot.hasError
+                  ? Text('Refresh failed. Showing previously loaded data.', style: TextStyle(color: colors.error))
+                  : snapshot.connectionState == ConnectionState.waiting ? const LinearProgressIndicator() : null,
+              heading: WorkspaceHeading(firstName.isEmpty ? 'Your workspace' : 'Welcome back, $firstName',
+                large: true, subtitle: local.formatFullDate(DateTime.now()),
+                action: canCreate ? FilledButton.icon(onPressed: () => newService(teams, members),
+                  icon: const Icon(Icons.add, size: 18), label: const Text('New service')) : null),
+              nextService: services.isEmpty
+                  ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      const WorkspaceHeading('Next service'), const SizedBox(height: 10), noServices(),
+                    ])
+                  : nextService(services.first as Map),
+              agenda: agenda,
+              attention: attention,
+              calendar: DashboardCalendar(today: DateTime.now(), services: calendarServices,
+                onOpenCalendar: teams.isEmpty ? null : () => choose(teams, members, true, calendar: true)),
+              teams: workspace,
             ),
           );
         }
-
-        final servicePanel = Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(child: heading('Upcoming services')),
-                TextButton(
-                  onPressed: () => choose(teams, members, true),
-                  child: const Text('View all'),
-                ),
-              ],
-            ),
-            if (d != null && services.isEmpty)
-              panel(
-                Column(
-                  children: [
-                    Icon(
-                      Icons.event_available,
-                      size: 40,
-                      color: colors.primary,
-                    ),
-                    const SizedBox(height: 12),
-                    const Text('No upcoming services'),
-                    TextButton(
-                      onPressed: () => choose(teams, members, true),
-                      child: const Text('Open setlists'),
-                    ),
-                  ],
-                ),
-              ),
-            for (var i = 0; i < services.length && i < 5; i++)
-              serviceCard(services[i] as Map, i == 0),
-          ],
-        );
-        final teamPanel = Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(child: heading('Your worship teams')),
-                TextButton.icon(
-                  onPressed: create,
-                  icon: const Icon(Icons.add),
-                  label: const Text('New team'),
-                ),
-              ],
-            ),
-            for (final t in teams)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: panel(
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          CircleAvatar(
-                            radius: 24,
-                            backgroundColor: colors.secondaryContainer,
-                            foregroundColor: colors.onSecondaryContainer,
-                            child: Text(
-                              '${t['name']}'.isEmpty
-                                  ? '?'
-                                  : '${t['name']}'[0].toUpperCase(),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              '${t['name']}',
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        editable(t, members)
-                            ? 'Manage songs and services'
-                            : 'View songs and services',
-                      ),
-                      const SizedBox(height: 12),
-                      OutlinedButton.icon(
-                        onPressed: () => go(
-                          TeamWorkspace(team: Map<String, dynamic>.from(t)),
-                        ),
-                        icon: const Icon(Icons.arrow_forward),
-                        label: const Text('Open workspace'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            if (d != null && teams.isEmpty)
-              panel(const Text('Create a team to start collaborating.')),
-            heading('Workspace'),
-            action(
-              Icons.music_note,
-              'Song library',
-              'Browse arrangements',
-              () => choose(teams, members, false),
-            ),
-            action(
-              Icons.event_note,
-              'Setlists',
-              'Plan services',
-              () => choose(teams, members, true),
-            ),
-            action(
-              Icons.edit_note,
-              'Personal roadmaps',
-              'Private library on this device',
-              widget.openLocal,
-            ),
-          ],
-        );
         return RefreshIndicator(
-          onRefresh: () async {
-            refresh();
-            await data;
-          },
-          child: ListView(
+          onRefresh: () async { refresh(); try { await data; } catch (_) { /* FutureBuilder displays the error. */ } },
+          child: WorkspacePage(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
             children: [
-              if (widget.section == 0) ...[
-                Text(
-                  localizations.formatFullDate(DateTime.now()),
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Welcome back, $first',
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Your worship workspace',
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                if (s.hasError)
-                  Card(
-                    child: ListTile(
-                      title: const Text('Unable to load dashboard'),
-                      subtitle: Text('${s.error}'),
-                      trailing: IconButton(
-                        onPressed: refresh,
-                        icon: const Icon(Icons.refresh),
-                      ),
-                    ),
-                  ),
-                if (s.connectionState == ConnectionState.waiting)
-                  const LinearProgressIndicator(),
-                LayoutBuilder(
-                  builder: (context, c) {
-                    final stats = [
-                      stat(
-                        Icons.groups_outlined,
-                        'Worship teams',
-                        d == null ? '—' : '${teams.length}',
-                        colors.primary,
-                      ),
-                      stat(
-                        Icons.event_available,
-                        'Upcoming services',
-                        d == null ? '—' : '${services.length}',
-                        colors.tertiary,
-                      ),
-                    ];
-                    return c.maxWidth >= 760
-                        ? Row(
-                            children: [
-                              for (var i = 0; i < stats.length; i++) ...[
-                                if (i > 0) const SizedBox(width: 16),
-                                Expanded(child: stats[i]),
-                              ],
-                            ],
-                          )
-                        : Column(
-                            children: [
-                              for (final item in stats)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 8),
-                                  child: item,
-                                ),
-                            ],
-                          );
-                  },
-                ),
-                LayoutBuilder(
-                  builder: (context, c) => c.maxWidth >= 760
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(flex: 3, child: servicePanel),
-                            const SizedBox(width: 24),
-                            Expanded(flex: 2, child: teamPanel),
-                          ],
-                        )
-                      : Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [servicePanel, teamPanel],
-                        ),
-                ),
-              ],
+              if (snapshot.connectionState == ConnectionState.waiting) const LinearProgressIndicator(),
+              if (snapshot.hasError)
+                Text('Refresh failed. Showing previously loaded data.', style: TextStyle(color: colors.error)),
               if (widget.section == 1) ...[
-                action(
-                  Icons.event_available_outlined,
-                  'Team scheduling',
-                  'Calendar, assignments and service readiness',
-                  () => chooseScheduling(teams),
-                ),
-                action(
-                  Icons.notifications_none,
-                  'Scheduling inbox',
-                  'Invitations, service changes and upcoming reminders',
-                  () => chooseScheduling(teams,inbox:true),
-                ),
-                servicePanel,
+                WorkspaceHeading('Services', large: true, subtitle: '${services.length} upcoming',
+                  action: Wrap(spacing: 8, runSpacing: 8, children: [
+                    OutlinedButton.icon(onPressed: () => chooseScheduling(teams, personal: true),
+                      icon: const Icon(Icons.person_outline, size: 18), label: const Text('My schedule')),
+                    FilledButton.icon(onPressed: () => choose(teams, members, true),
+                      icon: const Icon(Icons.event_note, size: 18), label: const Text('Open planner')),
+                  ])),
+                const SizedBox(height: 22),
+                if (services.isEmpty) noServices() else serviceList(services),
+                const SizedBox(height: 24),
+                const WorkspaceHeading('Scheduling'), const SizedBox(height: 10), scheduleLinks(),
               ],
               if (widget.section == 2) ...[
-                heading('Song libraries'),
-                for (final t in teams)
-                  action(
-                    Icons.library_music,
-                    '${t['name']}',
-                    'Open song library',
-                    () => go(
-                      SharedLibrary(
-                        teamId: t['id'].toString(),
-                        editable: editable(t, members),
-                      ),
-                    ),
-                  ),
+                const WorkspaceHeading('Song libraries', large: true, subtitle: 'Open a team library or your personal arrangements.'),
+                const SizedBox(height: 22),
+                if (teams.isEmpty)
+                  empty(Icons.library_music_outlined, 'No team libraries', 'Create a team to share arrangements.',
+                    TextButton(onPressed: create, child: const Text('Create team')))
+                else group([
+                  for (final t in teams)
+                    WorkspaceAction(icon: Icons.library_music_outlined, title: '${t['name']}',
+                      subtitle: 'Shared arrangements',
+                      onTap: () => go(SharedLibrary(teamId: t['id'].toString(), editable: editable(t, members)))),
+                ]),
+                const SizedBox(height: 16),
+                group([WorkspaceAction(icon: Icons.edit_note, title: 'Personal roadmaps', subtitle: 'Private library on this device', onTap: widget.openLocal)]),
               ],
-              if (widget.section == 3) teamPanel,
+              if (widget.section == 3) ...[
+                WorkspaceHeading('Worship teams', large: true, subtitle: '${teams.length} teams',
+                  action: FilledButton.icon(onPressed: create, icon: const Icon(Icons.add), label: const Text('New team'))),
+                const SizedBox(height: 22),
+                teamList(),
+                if (adminTeams.isNotEmpty) ...[
+                  const SizedBox(height: 24),
+                  const WorkspaceHeading('Team management'),
+                  const SizedBox(height: 10),
+                  group([
+                    for (final t in adminTeams)
+                      WorkspaceAction(icon: Icons.admin_panel_settings_outlined, title: '${t['name']}',
+                        subtitle: 'Create accounts, add members and manage access',
+                        onTap: () => go(TeamWorkspace(team: Map<String, dynamic>.from(t), initialPeople: true))),
+                  ]),
+                ],
+              ],
+              if (widget.section == 5) ...[
+                const WorkspaceHeading('Live worship', large: true, subtitle: 'Open a service to start or join its live session.'),
+                const SizedBox(height: 22),
+                if (services.isEmpty) noServices() else serviceList(services),
+              ],
             ],
           ),
         );
@@ -1133,35 +1078,33 @@ class _AccountSettingsState extends State<AccountSettings> {
   }
 
   @override
-  Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(24),
-    children: [
-      Text(
-        'Account settings',
-        style: Theme.of(context).textTheme.headlineMedium,
+  Widget build(BuildContext context) => WorkspacePage(maxWidth: 850, children: [
+    const WorkspaceHeading('Account settings', large: true),
+    const SizedBox(height: 24),
+    WorkspacePanel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const WorkspaceHeading('Profile'),
+      const SizedBox(height: 15),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const WorkspaceGlyph(Icons.person_outline),
+        title: Text('@${widget.profile['username']}'),
+        subtitle: const Text('Username · cannot be changed'),
       ),
-      Text('Username: ${widget.profile['username']} (permanent)'),
-      const SizedBox(height: 20),
-      TextField(
-        controller: name,
-        decoration: const InputDecoration(labelText: 'Display name'),
-      ),
-      FilledButton(
-        onPressed: busy ? null : () => save(false),
-        child: const Text('Save display name'),
-      ),
-      const SizedBox(height: 24),
-      TextField(
-        controller: pass,
-        obscureText: true,
-        decoration: const InputDecoration(labelText: 'New password'),
-      ),
-      FilledButton(
-        onPressed: busy ? null : () => save(true),
-        child: const Text('Change password'),
-      ),
-    ],
-  );
+      const SizedBox(height: 12),
+      TextField(controller: name, decoration: const InputDecoration(labelText: 'Display name')),
+      const SizedBox(height: 12),
+      FilledButton(onPressed: busy ? null : () => save(false), child: const Text('Save display name')),
+    ])),
+    const SizedBox(height: 20),
+    WorkspacePanel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const WorkspaceHeading('Security', subtitle: 'Update your account password.'),
+      const SizedBox(height: 16),
+      TextField(controller: pass, obscureText: true, decoration: const InputDecoration(labelText: 'New password')),
+      const SizedBox(height: 12),
+      FilledButton(onPressed: busy ? null : () => save(true), child: const Text('Change password')),
+    ])),
+  ]);
+
 }
 
 class OwnerStudio extends StatefulWidget {
@@ -1205,84 +1148,94 @@ class _OwnerStudioState extends State<OwnerStudio> {
     future: data,
     builder: (context, s) {
       if (s.hasError) return Center(child: Text('${s.error}'));
-      if (!s.hasData) return const Center(child: CircularProgressIndicator());
+      if (!s.hasData) return const CueMapLoading(label: 'Loading Owner Studio…');
       final d = s.data!;
-      return ListView(
-        padding: const EdgeInsets.all(24),
-        children: [
-          Text(
-            'Owner Studio',
-            style: Theme.of(context).textTheme.headlineMedium,
-          ),
-          SwitchListTile(
+      final users = d['users'] as List;
+      final pending = users.where((u) => u['status'] == 'pending').length;
+      return WorkspacePage(maxWidth: 1120, children: [
+          WorkspaceHeading('Owner Studio', large: true,
+            subtitle: '${users.length} accounts · $pending pending'),
+          const SizedBox(height: 24),
+          WorkspacePanel(padding: const EdgeInsets.all(8), child: SwitchListTile(
+            secondary: const WorkspaceGlyph(Icons.verified_user_outlined),
             title: const Text('Automatically approve new accounts'),
             value: d['settings']['auto_approve'] == true,
-            onChanged: busy
-                ? null
-                : (v) => action('set_auto_approval', {'enabled': v}),
-          ),
-          const Divider(),
-          const Text('Account requests and users'),
-          for (final u in d['users'])
-            Card(
-              child: ListTile(
-                title: Text(
-                  '${u['display_name']}${u['is_owner'] == true ? ' (Owner)' : ''}',
-                ),
-                subtitle: Text('@${u['username']} • ${u['status']}'),
-                trailing: u['is_owner'] == true
-                    ? const Icon(Icons.workspace_premium)
-                    : const Icon(Icons.chevron_right),
-                onTap: busy || u['is_owner'] == true
-                    ? null
-                    : () async {
-                        final v = await showDialog<String>(
-                          context: context,
-                          builder: (ctx) => SimpleDialog(
-                            title: Text('${u['display_name']}'),
-                            children: [
-                              for (final v in [
-                                'approved',
-                                'declined',
-                                'suspended',
-                                'pending',
-                              ])
-                                SimpleDialogOption(
-                                  onPressed: () => Navigator.pop(ctx, v),
-                                  child: Text(v),
-                                ),
-                            ],
-                          ),
-                        );
-                        if (v != null && mounted) {
-                          final ok = await showDialog<bool>(
-                            context: context,
-                            builder: (ctx) => AlertDialog(
-                              title: const Text('Confirm account change'),
-                              content: Text('Set account status to $v?'),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.pop(ctx, false),
-                                  child: const Text('Cancel'),
-                                ),
-                                FilledButton(
-                                  onPressed: () => Navigator.pop(ctx, true),
-                                  child: const Text('Confirm'),
-                                ),
-                              ],
-                            ),
-                          );
-                          if (ok == true && mounted)
-                            await action('review_account', {
-                              'target': u['id'],
-                              'decision': v,
-                            });
-                        }
-                      },
-              ),
-            ),
-        ],
-      );
+            onChanged: busy ? null : (v) => action('set_auto_approval', {'enabled': v}),
+          )),
+          const SizedBox(height: 24),
+          const WorkspaceHeading('Account requests and users'),
+          const SizedBox(height: 10),
+          WorkspacePanel(padding: const EdgeInsets.all(4), child: Column(children: [
+            for (var i = 0; i < users.length; i++) ...[
+              if (i > 0) const Divider(height: 1, indent: 14, endIndent: 14),
+              _accountRow(users[i] as Map),
+            ],
+          ])),
+        ]);
     },
   );
+
+  Widget _accountRow(Map u) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final owner = u['is_owner'] == true;
+    final name = '${u['display_name'] ?? 'Account'}'.trim();
+    final status = '${u['status']}';
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      leading: CircleAvatar(
+        backgroundColor: colors.primaryContainer,
+        foregroundColor: colors.onPrimaryContainer,
+        child: owner ? const Icon(Icons.workspace_premium)
+          : Text(name.isEmpty ? '?' : String.fromCharCode(name.runes.first).toUpperCase(),
+              style: const TextStyle(fontWeight: FontWeight.w700)),
+      ),
+      title: Text(owner ? '$name (Owner)' : name, style: theme.textTheme.titleMedium),
+      subtitle: Padding(padding: const EdgeInsets.only(top: 5), child: Wrap(
+        spacing: 10, runSpacing: 5, crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text('@${u['username']}', style: theme.textTheme.bodySmall),
+          AccountStatusBadge(status),
+        ],
+      )),
+      trailing: Icon(owner ? Icons.workspace_premium_outlined : Icons.chevron_right),
+      onTap: busy || owner ? null : () async {
+        final v = await showDialog<String>(
+          context: context,
+          builder: (_) => AccountStatusDialog(
+            name: name, username: '${u['username']}', currentStatus: status,
+          ),
+        );
+        if (v == null || !mounted) return;
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => CueDialog(
+            title: const Text('Confirm account change'),
+            subtitle: name,
+            icon: Icons.admin_panel_settings_outlined,
+            tone: ['declined', 'suspended'].contains(v) ? CueDialogTone.danger : CueDialogTone.standard,
+            content: SizedBox(width: 430, child: Column(mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(accountStatusDescription(v)),
+                const SizedBox(height: 15),
+                Wrap(spacing: 10, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  AccountStatusBadge(status),
+                  const Icon(Icons.arrow_forward, size: 20),
+                  AccountStatusBadge(v),
+                ]),
+              ],
+            )),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Confirm')),
+            ],
+          ),
+        );
+        if (ok == true && mounted) await action('review_account', {
+          'target': u['id'],
+          'decision': v,
+        });
+      },
+    );
+  }
 }

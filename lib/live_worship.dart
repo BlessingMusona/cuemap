@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'live_session.dart';
+import 'live_stage.dart';
 import 'live_sync.dart';
 import 'live_sync_data.dart';
 
@@ -35,7 +36,7 @@ class LiveWorshipPage extends StatefulWidget {
   State<LiveWorshipPage> createState() => _LiveWorshipPageState();
 }
 
-class _LiveWorshipPageState extends State<LiveWorshipPage> {
+class _LiveWorshipPageState extends State<LiveWorshipPage> with WidgetsBindingObserver {
   static const _background = Color(0xff10151e);
   static const _surface = Color(0xff1b2431);
   static const _border = Color(0xff354254);
@@ -67,6 +68,8 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
   BuildContext? _queueSheetContext;
   final ScrollController _cueScroll = ScrollController();
   final ScrollController _queueScroll = ScrollController();
+  final ScrollController _stageScroll = ScrollController();
+  final ScrollController _stageCueScroll = ScrollController();
   bool _focusMode = false;
   bool _rehearsal = false;
   bool _repeatSong = false;
@@ -85,10 +88,13 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
   Timer? _clockTicker;
 
   bool get _repeat => _rehearsal && _repeatSong;
+  bool get _navigationLocked => !_sessionActive ||
+      (_syncMode == 'leading' && _sync?.writing == true && _sync?.connected == true);
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _session = LiveSession(widget.songs);
     final spec = widget.sharedSession;
     if (spec != null) {
@@ -108,6 +114,16 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
     if (_sync != null) {
       _scrollToCue();
       _scrollToQueue();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _sessionActive) {
+      // The normal RLS-checked refresh handles permission and cursor changes.
+      // It never broadcasts local changes or automatically resumes a paused leader.
+      final sync = _sync;
+      if (sync != null) unawaited(sync.refresh());
     }
   }
 
@@ -133,6 +149,7 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _noteRequest++;
     _authSubscription?.cancel();
     _sync?.removeListener(_onSyncChanged);
@@ -142,6 +159,8 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
     _rehearsalClock.stop();
     _cueScroll.dispose();
     _queueScroll.dispose();
+    _stageScroll.dispose();
+    _stageCueScroll.dispose();
     super.dispose();
   }
 
@@ -205,13 +224,12 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
   // A user action while following means independent navigation. Only the
   // authorized connected leader can broadcast; rehearsal never broadcasts.
   void _navigate(bool Function() action, {bool scroll = true}) {
-    if (!_sessionActive) return;
+    if (_navigationLocked) return;
     final sync = _sync;
     if (sync == null) {
       _applyNavigation(action, scroll: scroll);
       return;
     }
-    if (_syncMode == 'leading' && sync.writing && sync.connected) return;
     if (_syncMode == 'following' ||
         (_syncMode == 'leading' && (!sync.connected || !sync.isController))) {
       setState(() { _syncMode = 'independent'; _syncNotice = null; });
@@ -263,16 +281,19 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
     _applyNavigation(() => _session.goToPosition(sync.cursor.songIndex, sync.cursor.cueIndex));
   }
 
-  Widget _syncBar() {
+  Widget _syncBar(bool compact) {
     final sync = _sync!;
     final isLeading = _syncMode == 'leading';
     final isIndependent = _syncMode == 'independent';
     final label = sync.ended ? 'Session ended'
         : sync.replaced ? 'New session available'
         : !sync.connected ? 'Connection lost · Independent'
-        : isLeading ? (sync.writing ? 'Leading · Sending cue…' : 'Leading live')
-        : isIndependent ? 'Independent mode' : 'Following live';
+        : isLeading ? (sync.writing ? 'Leading · Awaiting confirmation…' : 'Leading live')
+        : isIndependent ? (sync.isController ? 'Controller · Broadcast paused' : 'Independent mode') : 'Following live';
     final color = sync.connected && !sync.terminal ? _active : const Color(0xffffcf89);
+    final checkedAt = sync.lastConfirmedAt;
+    final checkedLabel = checkedAt == null ? 'Awaiting first server check'
+        : 'Last confirmed ${TimeOfDay.fromDateTime(checkedAt).format(context)}';
     return Container(
       width: double.infinity,
       color: _surface,
@@ -280,11 +301,11 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
       child: Wrap(
         spacing: 12, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          Row(mainAxisSize: MainAxisSize.min, children: [
+          Tooltip(message: checkedLabel, child: Row(mainAxisSize: MainAxisSize.min, children: [
             Icon(sync.connected ? Icons.sensors : Icons.wifi_off, size: 18, color: color),
             const SizedBox(width: 7),
-            Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w600)),
-          ]),
+            Flexible(child: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w600))),
+          ])),
           if (sync.connected && !sync.terminal)
             if (isIndependent)
               TextButton.icon(
@@ -300,10 +321,14 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
               ),
           if (!sync.connected && !sync.terminal)
             TextButton(onPressed: () => sync.refresh(), child: const Text('Retry connection')),
+          if (!compact && sync.connected && !sync.terminal)
+            Text(checkedLabel, style: const TextStyle(color: _muted, fontSize: 12)),
           if (sync.terminal || !sync.connected)
-            Text(sync.issue ?? '', style: const TextStyle(color: _muted, fontSize: 12))
+            Tooltip(message: sync.issue ?? '', child: Text(sync.issue ?? '', maxLines: compact ? 1 : 3,
+              overflow: TextOverflow.ellipsis, style: const TextStyle(color: _muted, fontSize: 12)))
           else if (isIndependent && _syncNotice != null)
-            Text(_syncNotice!, style: const TextStyle(color: _muted, fontSize: 12)),
+            Tooltip(message: _syncNotice!, child: Text(_syncNotice!, maxLines: compact ? 1 : 3,
+              overflow: TextOverflow.ellipsis, style: const TextStyle(color: _muted, fontSize: 12))),
         ],
       ),
     );
@@ -332,6 +357,15 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_sessionActive || song != _session.songIndex ||
           index != _session.sectionIndex) return;
+      if (_focusMode) {
+        if (_stageScroll.hasClients) _stageScroll.jumpTo(0);
+        if (_stageCueScroll.hasClients) {
+          final max = _stageCueScroll.position.maxScrollExtent;
+          final target = (index * LiveStagePanel.cueTileExtent - LiveStagePanel.cueTileExtent).clamp(0.0, max).toDouble();
+          _stageCueScroll.jumpTo(target);
+        }
+        return;
+      }
       if (index < 0) {
         if (_cueScroll.hasClients) _cueScroll.jumpTo(0);
         return;
@@ -469,7 +503,7 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
     icon: Icon(icon, color: onPressed == null ? null : active ? _active : const Color(0xffe8eef8)),
     onPressed: onPressed,
     style: IconButton.styleFrom(
-      minimumSize: const Size(44, 44),
+      minimumSize: const Size(46, 46),
       backgroundColor: active ? _selected : null,
     ),
   );
@@ -515,7 +549,7 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
           );
         },
       );
-      if (picked != null && mounted && _sessionActive) _selectSong(picked);
+      if (picked != null && mounted && _sessionActive && !_navigationLocked) _selectSong(picked);
     } finally {
       _queueSheetContext = null;
     }
@@ -534,7 +568,7 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: onTap,
+          onTap: _navigationLocked ? null : onTap,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
             child: Row(children: [
@@ -594,11 +628,12 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
     ),
   );
 
-  Widget _toolbar(bool wide, bool sidebar) {
+  Widget _toolbar(bool wide, bool sidebar, bool compact) {
     final current = _session.current;
     final subtitle = [
       if (widget.draft) 'Draft preview',
       if (_rehearsal) 'Rehearsal' else 'Live worship',
+      if (_focusMode) 'Stage view',
       if (current?.metadata.isNotEmpty == true) current!.metadata,
     ].join(' • ');
 
@@ -613,12 +648,31 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
           icon: _focusMode ? Icons.fullscreen_exit : Icons.fullscreen, onPressed: _toggleFocus, active: _focusMode),
         _icon(tooltip: _notesVisible ? 'Hide my personal notes' : 'Show my personal notes',
           icon: _notesVisible ? Icons.visibility : Icons.visibility_off, onPressed: _toggleNotes, active: _notesVisible),
-        _icon(tooltip: 'Decrease cue text size', icon: Icons.text_decrease, onPressed: _textSize > 18 ? () => _adjustText(-2) : null),
-        Text('$_textSize', style: const TextStyle(fontSize: 13, color: _muted)),
-        _icon(tooltip: 'Increase cue text size', icon: Icons.text_increase, onPressed: _textSize < 40 ? () => _adjustText(2) : null),
-        _icon(tooltip: _rehearsal ? 'Leave rehearsal mode' : 'Enter rehearsal mode',
-          icon: Icons.timer_outlined, onPressed: _toggleRehearsal, active: _rehearsal),
-        _icon(tooltip: 'Restart current song', icon: Icons.replay, onPressed: current == null ? null : _restartSong),
+        if (compact) PopupMenuButton<String>(
+          tooltip: 'Performance options',
+          icon: const Icon(Icons.more_vert),
+          onSelected: (value) {
+            switch (value) {
+              case 'smaller': _adjustText(-2); break;
+              case 'larger': _adjustText(2); break;
+              case 'rehearsal': _toggleRehearsal(); break;
+              case 'restart': _restartSong(); break;
+            }
+          },
+          itemBuilder: (_) => [
+            PopupMenuItem(value: 'smaller', enabled: _textSize > 18, child: const Text('Decrease cue text size')),
+            PopupMenuItem(value: 'larger', enabled: _textSize < 40, child: const Text('Increase cue text size')),
+            PopupMenuItem(value: 'rehearsal', enabled: !_navigationLocked, child: Text(_rehearsal ? 'Leave rehearsal mode' : 'Enter rehearsal mode')),
+            PopupMenuItem(value: 'restart', enabled: current != null && !_navigationLocked, child: const Text('Restart current song')),
+          ],
+        ) else ...[
+          _icon(tooltip: 'Decrease cue text size', icon: Icons.text_decrease, onPressed: _textSize > 18 ? () => _adjustText(-2) : null),
+          Text('$_textSize', style: const TextStyle(fontSize: 13, color: _muted)),
+          _icon(tooltip: 'Increase cue text size', icon: Icons.text_increase, onPressed: _textSize < 40 ? () => _adjustText(2) : null),
+          _icon(tooltip: _rehearsal ? 'Leave rehearsal mode' : 'Enter rehearsal mode',
+            icon: Icons.timer_outlined, onPressed: _navigationLocked ? null : _toggleRehearsal, active: _rehearsal),
+          _icon(tooltip: 'Restart current song', icon: Icons.replay, onPressed: current == null || _navigationLocked ? null : _restartSong),
+        ],
       ],
     );
 
@@ -742,7 +796,7 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
           ),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
-            onTap: () => _navigate(() => _session.selectCue(index), scroll: false),
+            onTap: _navigationLocked ? null : () => _navigate(() => _session.selectCue(index), scroll: false),
             child: Padding(
               padding: EdgeInsets.symmetric(vertical: 15, horizontal: _focusMode ? 18 : 14),
               child: Row(
@@ -853,7 +907,7 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
     );
   }
 
-  Widget _bottom(bool wide) {
+  Widget _bottom(bool wide, bool compact) {
     final current = _session.current;
     final upcoming = _session.upcoming;
     final total = current?.sections.length ?? 0;
@@ -864,7 +918,7 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
         ? 'No songs'
         : 'Song ${_session.songIndex + 1}/${_session.songs.length}  •  Cue $cueNumber/$total';
     final queueControls = Row(children: [
-      _icon(tooltip: 'Previous song', icon: Icons.skip_previous_rounded, onPressed: _session.hasPreviousSong ? _previousSong : null),
+      _icon(tooltip: 'Previous song', icon: Icons.skip_previous_rounded, onPressed: !_navigationLocked && _session.hasPreviousSong ? _previousSong : null),
       Expanded(child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8),
         child: Column(
@@ -877,19 +931,19 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
           ],
         ),
       )),
-      _icon(tooltip: 'Go to next song', icon: Icons.skip_next_rounded, onPressed: _session.hasNextSong ? _nextSong : null),
+      _icon(tooltip: 'Go to next song', icon: Icons.skip_next_rounded, onPressed: !_navigationLocked && _session.hasNextSong ? _nextSong : null),
     ]);
     final cueControls = Row(children: [
       Expanded(child: OutlinedButton.icon(
-        style: OutlinedButton.styleFrom(minimumSize: const Size(0, 54), padding: const EdgeInsets.symmetric(horizontal: 7)),
-        onPressed: _session.canRetreat(repeat: _repeat) ? _previousCue : null,
+        style: OutlinedButton.styleFrom(minimumSize: Size(0, compact ? 48 : 54), padding: const EdgeInsets.symmetric(horizontal: 7)),
+        onPressed: !_navigationLocked && _session.canRetreat(repeat: _repeat) ? _previousCue : null,
         icon: const Icon(Icons.arrow_upward),
         label: const Text('Previous cue'),
       )),
       const SizedBox(width: 8),
       Expanded(child: FilledButton.icon(
-        style: FilledButton.styleFrom(minimumSize: const Size(0, 54), padding: const EdgeInsets.symmetric(horizontal: 7)),
-        onPressed: _session.canAdvance(repeat: _repeat) ? _nextCue : null,
+        style: FilledButton.styleFrom(minimumSize: Size(0, compact ? 48 : 54), padding: const EdgeInsets.symmetric(horizontal: 7)),
+        onPressed: !_navigationLocked && _session.canAdvance(repeat: _repeat) ? _nextCue : null,
         icon: const Icon(Icons.arrow_downward),
         label: Text(stepName),
       )),
@@ -912,7 +966,9 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
               ]),
               const SizedBox(height: 6),
               LinearProgressIndicator(
-                value: _session.songs.isEmpty ? 0 : (_session.songIndex + 1) / _session.songs.length,
+                value: _session.positionFraction,
+                semanticsLabel: 'Position in saved service sequence',
+                semanticsValue: '${_session.positionNumber} of ${_session.positionCount}',
                 minHeight: 3,
                 borderRadius: BorderRadius.circular(4),
                 backgroundColor: _border,
@@ -921,9 +977,9 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
               const SizedBox(height: 8),
               if (wide)
                 Row(children: [
-                  SizedBox(width: 330, child: queueControls),
-                  const SizedBox(width: 18),
-                  Expanded(child: cueControls),
+                  Expanded(flex: 2, child: queueControls),
+                  const SizedBox(width: 12),
+                  Expanded(flex: 3, child: cueControls),
                 ])
               else ...[
                 queueControls,
@@ -938,6 +994,20 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
   }
 
   Widget _workspace(bool sidebar) {
+    if (_focusMode) {
+      return LiveStagePanel(
+        session: _session,
+        abbreviations: widget.abbreviations,
+        textSize: _textSize,
+        repeat: _repeat,
+        notesVisible: _notesVisible,
+        notes: _notes,
+        noteStatus: _noteStatus(),
+        onSelectCue: _navigationLocked ? null : (i) => _navigate(() => _session.selectCue(i)),
+        scrollController: _stageScroll,
+        cueStripController: _stageCueScroll,
+      );
+    }
     return Padding(
       padding: EdgeInsets.fromLTRB(sidebar ? 14 : 0, sidebar ? 12 : 0, sidebar ? 12 : 0, sidebar ? 12 : 0),
       child: Row(
@@ -997,13 +1067,14 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> {
                         ]),
                       ))
                     : LayoutBuilder(builder: (ctx, box) {
-                        final wide = box.maxWidth >= 820;
+                        final compact = box.maxHeight < 580;
+                        final wide = box.maxWidth >= 820 || (compact && box.maxWidth >= 650);
                         final side = box.maxWidth >= 1050 && !_focusMode;
                         return Column(children: [
-                          _toolbar(wide, side),
-                          if (_sync != null) _syncBar(),
+                          _toolbar(wide, side, compact),
+                          if (_sync != null) _syncBar(compact),
                           Expanded(child: _workspace(side)),
-                          _bottom(wide),
+                          _bottom(wide, compact),
                         ]);
                       }),
               ),

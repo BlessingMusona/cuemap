@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="1024" height="1024">
+  <title>CueMap Pro — Cue Wave</title>
+  <rect width="160" height="160" rx="30" fill="#202227"/>
+  <path d="M116 43 C83 15 35 36 32 77 C29 121 80 146 116 117" fill="none" stroke="#E8AD59" stroke-width="12" stroke-linecap="round"/>
+  <g fill="#E8AD59">
+    <rect x="52" y="69" width="8" height="22" rx="4"/>
+    <rect x="66" y="58" width="8" height="44" rx="4"/>
+    <rect x="80" y="47" width="8" height="66" rx="4"/>
+    <rect x="94" y="60" width="8" height="40" rx="4"/>
+    <rect x="108" y="70" width="8" height="20" rx="4"/>
+  </g>
+</svg>

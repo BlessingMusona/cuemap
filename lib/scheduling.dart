@@ -1,7 +1,13 @@
 import 'package:flutter/material.dart';
+
+import 'cue_dialogs.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'schedule_data.dart';
+import 'scheduling_inbox.dart';
+import 'personal_schedule.dart';
+import 'workspace_tabs.dart';
+import 'cuemap_design.dart';
 import 'schedule_repository.dart';
 import 'service_plan.dart' show addCalendarDays,calendarDay,monthStart,calendarCells;
 import 'setlists.dart' show openTeamService;
@@ -58,7 +64,7 @@ Widget _empty(String text, {IconData icon = Icons.event_available_outlined}) => 
 );
 
 Future<bool> _confirm(BuildContext context,String title,String text,String action) async =>
-    await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+    await showDialog<bool>(context:context,builder:(ctx)=>CueDialog(
       title:Text(title),content:Text(text),actions:[
         TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
         FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(action)),
@@ -76,7 +82,7 @@ abstract class _ScheduleScreen<T extends StatefulWidget> extends State<T> {
     future = repository.load(teamId);
   }
   void refresh() {
-    if (mounted) setState(()=>future=repository.load(teamId));
+    if (mounted) setState(() { future = repository.load(teamId); });
   }
   void message(String text) {
     if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(text)));
@@ -106,7 +112,7 @@ abstract class _ScheduleScreen<T extends StatefulWidget> extends State<T> {
     body:FutureBuilder<ScheduleData>(
       future:future,
       builder:(context,snap){
-        if(snap.connectionState!=ConnectionState.done) return const Center(child:CircularProgressIndicator());
+        if(snap.connectionState!=ConnectionState.done) return const CueMapLoading(label: 'Loading schedule…');
         if(snap.hasError){
           final error = '${snap.error}';
           return Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:540),child:Padding(
@@ -123,7 +129,7 @@ abstract class _ScheduleScreen<T extends StatefulWidget> extends State<T> {
         if(data==null) return const Center(child:Text('Schedule unavailable'));
         return Column(children:[
           if(busy) const LinearProgressIndicator(minHeight:3),
-          Expanded(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:1120),
+          Expanded(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:1360),
             child:AbsorbPointer(absorbing:busy,child:content(data)),
           ))),
         ]);
@@ -187,17 +193,22 @@ class _InvitationCard extends StatelessWidget {
 }
 
 class TeamSchedulingPage extends StatefulWidget {
-  const TeamSchedulingPage({super.key,required this.teamId,this.openInbox=false});
+  const TeamSchedulingPage({super.key,required this.teamId,this.openInbox=false,this.personalSchedule=false});
   final String teamId;
-  final bool openInbox;
+  final bool openInbox, personalSchedule;
   @override State<TeamSchedulingPage> createState()=>_TeamSchedulingState();
 }
 
 class _TeamSchedulingState extends _ScheduleScreen<TeamSchedulingPage> {
   @override String get teamId=>widget.teamId;
-  late int tab=widget.openInbox?4:0;
+  late int tab = widget.openInbox ? 4 : widget.personalSchedule ? 7 : 0;
   DateTime day=calendarDay(DateTime.now());
-  static const labels=['Upcoming','Calendar','My invitations','Availability','Inbox','Templates','History'];
+  static const labels=['Team plan','Calendar','Invitations','Availability','Inbox','Templates','History','My schedule'];
+  static const tabIcons=[
+    Icons.event_outlined, Icons.calendar_month_outlined, Icons.mail_outline,
+    Icons.event_available_outlined, Icons.inbox_outlined, Icons.copy_all_outlined,
+    Icons.history, Icons.person_outline,
+  ];
 
   Future<void> chooseDate() async {
     final d=await showDatePicker(context:context,initialDate:day,firstDate:DateTime(2000),lastDate:DateTime(2200,12,31));
@@ -327,34 +338,6 @@ class _TeamSchedulingState extends _ScheduleScreen<TeamSchedulingPage> {
     ])),
   ];
 
-  List<Widget> inboxContent(ScheduleData data)=>[
-    _section(context,'Coming up in the next 3 days'),
-    if(data.reminders(DateTime.now()).isEmpty&&data.rehearsalReminders(DateTime.now()).isEmpty)_empty('No upcoming personal assignments or rehearsals in the next three days.',icon:Icons.notifications_none),
-    for(final a in data.reminders(DateTime.now())) Card(child:ListTile(
-      onTap:()=>openService(a.serviceId),leading:const Icon(Icons.event_available_outlined),
-      title:Text(data.service(a.serviceId)?.name??'Service'),
-      subtitle:Text('${_date(context,data.service(a.serviceId)?.date)} · ${a.role}\n${scheduleStatus(a.status)}'),
-      trailing:const Icon(Icons.chevron_right),
-    )),
-    for(final r in data.rehearsalReminders(DateTime.now())) Card(child:ListTile(
-      onTap:()=>openService(r.serviceId),leading:const Icon(Icons.schedule),
-      title:Text(r.name),subtitle:Text('${_date(context,r.date)} · ${_parseTime(r.time).format(context)}\n${data.service(r.serviceId)?.name??'Service'}'),
-      trailing:const Icon(Icons.chevron_right),
-    )),
-    Wrap(alignment:WrapAlignment.spaceBetween,crossAxisAlignment:WrapCrossAlignment.center,children:[
-      _section(context,'Recent notifications (latest 100)'),
-      if(data.unread>0)TextButton(onPressed:()=>perform(()=>repository.markNotificationsRead(teamId),'Notifications marked read.'),child:const Text('Mark all read')),
-    ]),
-    if(data.notifications.isEmpty)_empty('New invitations and service changes will appear here.',icon:Icons.notifications_none),
-    for(final n in data.notifications) Card(child:ListTile(
-      onTap:data.service(n.serviceId)==null?null:()=>openService(n.serviceId),
-      leading:Icon(n.isRead?Icons.notifications_none:Icons.notifications_active_outlined,color:n.isRead?null:Theme.of(context).colorScheme.primary),
-      title:Text(n.title,style:TextStyle(fontWeight:n.isRead?FontWeight.normal:FontWeight.bold)),
-      subtitle:Text('${n.detail}${n.createdAt==null?'':'\n${_date(context,n.createdAt)}'}'),
-      trailing:data.service(n.serviceId)==null?null:const Icon(Icons.chevron_right),
-    )),
-  ];
-
   @override Widget build(BuildContext context)=>screen('Scheduling',(data){
     final today=calendarDay(DateTime.now());
     final upcoming=data.services.where((s)=>s.date!=null&&!s.date!.isBefore(today)).toList();
@@ -362,16 +345,26 @@ class _TeamSchedulingState extends _ScheduleScreen<TeamSchedulingPage> {
     final rehearsals=data.rehearsals.where((r)=>r.date!=null&&!r.date!.isBefore(today)).toList()
       ..sort((a,b)=>a.date!.compareTo(b.date!));
     final pending=data.forMember(data.userId,past:false,now:today).where((a)=>a.status=='pending').length;
-    return ListView(padding:const EdgeInsets.all(18),children:[
-      Text(data.teamName,style:Theme.of(context).textTheme.headlineSmall),
-      const SizedBox(height:4),Text('$pending pending ${pending==1?'invitation':'invitations'} for you'),
-      const SizedBox(height:16),Wrap(spacing:8,runSpacing:8,children:[
-        for(var i=0;i<labels.length;i++)
-          if(i!=5||data.canManage) ChoiceChip(
-            label:Text(i==4&&data.unread>0?'Inbox (${data.unread})':labels[i]),
-            selected:tab==i,onSelected:(_)=>setState(()=>tab=i),
-          ),
-      ]),
+    return WorkspacePage(children:[
+      WorkspaceHeading(data.teamName, large: true,
+        subtitle: pending == 0 ? 'Worship scheduling' : '$pending pending ${pending == 1 ? 'invitation' : 'invitations'} for you'),
+      const SizedBox(height: 14),
+      WorkspaceSectionTabs(
+        tabs: [
+          for (final i in [7, 0, 1, 2, 3, 4, 5, 6])
+            if (i != 5 || data.canManage)
+              WorkspaceTab(i, i == 4 && data.unread > 0 ? 'Inbox (${data.unread})' : labels[i], tabIcons[i]),
+        ],
+        selected: tab,
+        onSelected: (index) => setState(() => tab = index),
+      ),
+      if (tab == 7) ...[
+        const SizedBox(height: 20),
+        PersonalSchedule(
+          data: data, now: DateTime.now(), onOpenService: openService,
+          onResponse: (assignment, value) => respond(assignment, value),
+        ),
+      ],
       if(tab==0) ...[
         _section(context,'Upcoming services'),
         if(upcoming.isEmpty) _empty('No upcoming services. Create a service in the service planner first.'),
@@ -387,7 +380,17 @@ class _TeamSchedulingState extends _ScheduleScreen<TeamSchedulingPage> {
       if(tab==1) _PlanningCalendar(data:data,onService:openService),
       if(tab==2) ...[_section(context,'My invitations'),...myInvitations(data,false)],
       if(tab==3) ...availabilityContent(data),
-      if(tab==4) ...inboxContent(data),
+      if (tab == 4) ...[
+        const SizedBox(height: 24),
+        SchedulingInbox(
+          data: data, now: DateTime.now(),
+          onOpenService: openService,
+          onMarkAllRead: () => perform(
+            () => repository.markNotificationsRead(teamId),
+            'Notifications marked read.',
+          ),
+        ),
+      ],
       if(tab==5&&data.canManage) ...templatesContent(data),
       if(tab==6) ...[
         _section(context,'My past invitations'),
@@ -507,9 +510,8 @@ class _ServiceSchedulingState extends _ScheduleScreen<ServiceSchedulingPage> {
         trailing:data.canManage?IconButton(tooltip:'Remove rehearsal',icon:const Icon(Icons.delete_outline),onPressed:()=>removeRehearsal(r)):null,
       )),
     ]);
-    return ListView(padding:const EdgeInsets.all(18),children:[
-      Text(service.name,style:Theme.of(context).textTheme.headlineSmall),
-      const SizedBox(height:6),Text(_date(context,service.date)),
+    return WorkspacePage(children:[
+      WorkspaceHeading(service.name,large:true,subtitle:_date(context,service.date)),
       const SizedBox(height:14),
       Wrap(spacing:8,runSpacing:8,children:[
         _count(context,'Accepted',accepted,Icons.check_circle_outline),
@@ -574,9 +576,9 @@ class _AssignDialogState extends State<_AssignDialog>{
     final selected=picked;
     final duplicate=selected!=null&&role!=null&&data.alreadyAssigned(widget.service.id,selected.id,role!);
     final warnings=selected==null?<String>[]:data.assignmentWarnings(widget.service,selected.id);
-    return AlertDialog(
+    return CueDialog(
       insetPadding:const EdgeInsets.symmetric(horizontal:12,vertical:16),
-      title:const Text('Invite a musician'),
+      title:const Text('Invite a musician'), icon: Icons.person_add_alt_1_outlined,
       content:SizedBox(width:520,child:SingleChildScrollView(child:Column(
         mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
           TextField(onChanged:(v)=>setState(()=>search=v),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'Find team member')),
@@ -666,7 +668,7 @@ class _RehearsalDialogState extends State<_RehearsalDialog>{
     if(picked!=null&&mounted)setState(()=>time=picked);
   }
 
-  @override Widget build(BuildContext context)=>AlertDialog(
+  @override Widget build(BuildContext context)=>CueDialog(
     title:Text(widget.existing==null?'Add rehearsal':'Edit rehearsal'),
     content:SizedBox(width:460,child:SingleChildScrollView(child:Column(
       mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[

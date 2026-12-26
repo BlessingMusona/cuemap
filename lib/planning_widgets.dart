@@ -60,7 +60,7 @@ class _RoleDialogState extends State<_RoleDialog>{
   @override Widget build(BuildContext context){
     final count=int.tryParse(needed.text);
     final valid=role.text.trim().isNotEmpty&&role.text.trim().length<=80&&count!=null&&count>=0&&count<=30;
-    return AlertDialog(title:Text(widget.existing==null?'Required position':'Edit required position'),
+    return CueDialog(title:Text(widget.existing==null?'Required position':'Edit required position'),
       content:SizedBox(width:430,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
         TextField(controller:role,readOnly:widget.existing!=null,onChanged:(_)=>setState((){}),maxLength:80,decoration:const InputDecoration(labelText:'Role',counterText:'')),
         if(widget.existing==null) Padding(padding:const EdgeInsets.symmetric(vertical:12),child:Wrap(spacing:6,runSpacing:6,children:[
@@ -70,14 +70,14 @@ class _RoleDialogState extends State<_RoleDialog>{
       ]))),
       actions:[
         TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Cancel')),
-        FilledButton(onPressed:valid?()=>Navigator.pop(context,_RoleChoice(role.text.trim(),count!)):null,child:Text(count==0?'Remove role':'Save position')),
+        FilledButton(onPressed:valid?()=>Navigator.pop(context,_RoleChoice(role.text.trim(),count)):null,child:Text(count==0?'Remove role':'Save position')),
       ]);
   }
 }
 
 Future<String?> _askName(BuildContext context,String title,String initial) async {
   var name=initial;
-  return showDialog<String>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,setDialogState)=>AlertDialog(
+  return showDialog<String>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,setDialogState)=>CueDialog(
     title:Text(title),
     content:TextFormField(initialValue:initial,autofocus:true,maxLength:120,onChanged:(v)=>setDialogState(()=>name=v),
       decoration:const InputDecoration(labelText:'Template name')),
@@ -101,7 +101,7 @@ class _UseTemplateDialog extends StatefulWidget {
 class _UseTemplateDialogState extends State<_UseTemplateDialog>{
   late String name=widget.template.serviceName;
   DateTime date=calendarDay(DateTime.now());
-  @override Widget build(BuildContext context)=>AlertDialog(
+  @override Widget build(BuildContext context)=>CueDialog(
     title:Text('Use ${widget.template.name}'),
     content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       TextFormField(initialValue:name,onChanged:(v)=>setState(()=>name=v),maxLength:120,decoration:const InputDecoration(labelText:'Service name')),
@@ -161,7 +161,7 @@ class _RepeatDialogState extends State<_RepeatDialog>{
     }
     final last=dates.last;
     final valid=!duplicate&&!last.isAfter(DateTime(2200,12,31));
-    return AlertDialog(title:const Text('Repeat weekly'),
+    return CueDialog(title:const Text('Repeat weekly'), icon: Icons.event_repeat,
       content:SizedBox(width:480,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         Text(source.name,style:Theme.of(context).textTheme.titleMedium),
         const SizedBox(height:10),

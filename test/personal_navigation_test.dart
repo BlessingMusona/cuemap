@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cuemap/account_gate.dart' show openPersonalRoadmapsRoute, portalTheme;
 import 'package:cuemap/main.dart' show CueMap, newSong;
+import 'package:cuemap/cuemap_design.dart';
 
 const account = 'navigation-test';
 
@@ -44,19 +45,25 @@ Future<void> openPersonal(WidgetTester tester) async {
   await tester.tap(find.text('Open personal roadmaps'));
   await tester.pumpAndSettle();
   expect(find.text('Personal workspace'),findsOneWidget);
-  expect(find.byType(NavigationBar),findsOneWidget);
+  final desktop = tester.view.physicalSize.width / tester.view.devicePixelRatio >= workspaceDesktopWidth;
+  expect(find.byType(NavigationBar), desktop ? findsNothing : findsOneWidget);
+  expect(find.byType(WorkspaceSidebar), desktop ? findsOneWidget : findsNothing);
   expect(find.byType(Drawer),findsNothing);
   expect(find.byType(MaterialApp),findsOneWidget);
 }
 
 Future<void> selectNav(WidgetTester tester,String label) async {
-  final nav = find.byType(NavigationBar);
-  await tester.tap(find.descendant(of: nav, matching: find.text(label)));
+  final sidebar = find.byType(WorkspaceSidebar);
+  if (sidebar.evaluate().isNotEmpty) {
+    await tester.tap(find.byKey(ValueKey('workspace-nav-$label')));
+  } else {
+    await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text(label)));
+  }
   await tester.pumpAndSettle();
 }
 
 void main() {
-  testWidgets('desktop dashboard button and bottom Home return to the original navigator', (tester) async {
+  testWidgets('desktop dashboard button and sidebar Home return to the original navigator', (tester) async {
     final prefs=await mountDashboard(tester,const Size(1440,900));
     await openPersonal(tester);
     expect(find.text('Morning worship'),findsOneWidget);

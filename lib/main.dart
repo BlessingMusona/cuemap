@@ -6,8 +6,12 @@ import 'personal_notes.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'account_gate.dart';
+import 'cuemap_design.dart';
+import 'app_brand.dart';
 
 import 'package:flutter/material.dart';
+
+import 'cue_dialogs.dart';
 import 'package:flutter/services.dart';
 import 'editor_history.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -84,23 +88,67 @@ Map<String, dynamic> newSong() => {
   'writers': '',
   'sections': <dynamic>[],
 };
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  final prefs = await SharedPreferences.getInstance();
-  await Supabase.initialize(
-    url: const String.fromEnvironment(
-      'SUPABASE_URL',
-      defaultValue: 'https://cxpeyahdupwucgepgqvs.supabase.co',
-    ),
-    anonKey: const String.fromEnvironment(
-      'SUPABASE_PUBLISHABLE_KEY',
-      defaultValue: 'sb_publishable_IPS3eMb7e6JKlyuk9YkaKA_rGSgJfFG',
-    ),
-  );
-  runApp(
-    AccountGate(
-      workspace: (id, back) => CueMap(prefs, userId: id, onBack: back),
-    ),
+  // Mount a Flutter frame immediately, before waiting for preferences/auth.
+  runApp(const _CueMapBootstrap());
+}
+
+class _CueMapBootstrap extends StatefulWidget {
+  const _CueMapBootstrap();
+
+  @override
+  State<_CueMapBootstrap> createState() => _CueMapBootstrapState();
+}
+
+class _CueMapBootstrapState extends State<_CueMapBootstrap> {
+  late final Future<SharedPreferences> _ready = _initialize();
+
+  Future<SharedPreferences> _initialize() async {
+    final prefs = await SharedPreferences.getInstance();
+    await Supabase.initialize(
+      url: const String.fromEnvironment(
+        'SUPABASE_URL',
+        defaultValue: 'https://cxpeyahdupwucgepgqvs.supabase.co',
+      ),
+      anonKey: const String.fromEnvironment(
+        'SUPABASE_PUBLISHABLE_KEY',
+        defaultValue: 'sb_publishable_IPS3eMb7e6JKlyuk9YkaKA_rGSgJfFG',
+      ),
+    );
+    return prefs;
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<SharedPreferences>(
+    future: _ready,
+    builder: (context, snapshot) {
+      if (snapshot.hasData) {
+        final prefs = snapshot.data!;
+        return AccountGate(
+          workspace: (id, back) => CueMap(prefs, userId: id, onBack: back),
+        );
+      }
+      return MaterialApp(
+        title: cueMapAppName,
+        debugShowCheckedModeBanner: false,
+        theme: portalTheme(),
+        darkTheme: portalTheme(Brightness.dark),
+        home: Scaffold(body: snapshot.hasError
+          ? Center(child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                const CueWaveLogo(size: 88),
+                const SizedBox(height: 20),
+                const CueMapWordmark(style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 12),
+                const Text('Could not start CueMap Pro. Check your connection and reopen the app.',
+                  textAlign: TextAlign.center),
+              ]),
+            ))
+          : const CueMapLoading(label: 'Opening CueMap Pro…', size: 112)),
+      );
+    },
   );
 }
 
@@ -279,8 +327,8 @@ class _CueMapState extends State<CueMap> {
     _leaveDialog = true;
     final choice = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Unsaved team changes'),
+      builder: (ctx) => CueDialog(
+        title: const Text('Unsaved team changes'), icon: Icons.edit_note_rounded,
         content: const Text('Save this arrangement before leaving, or discard your unsaved changes. The last saved version will remain available to the team.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, 'cancel'), child: const Text('Keep editing')),
@@ -387,7 +435,7 @@ class _CueMapState extends State<CueMap> {
     var v = value;
     return showDialog<String>(
       context: (_personalScaffoldKey.currentContext ?? context),
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => CueDialog(
         title: Text(title),
         content: TextFormField(
           initialValue: value,
@@ -647,8 +695,8 @@ class _CueMapState extends State<CueMap> {
     final target = songs[index];
     final answer = await showDialog<bool>(
       context: _personalScaffoldKey.currentContext ?? context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Delete personal roadmap?'),
+      builder: (ctx) => CueDialog(
+        title: const Text('Delete personal roadmap?'), icon: Icons.delete_outline, tone: CueDialogTone.danger,
         content: Text('Remove ${target['title']} from this device and your personal setlists? This will not affect team songs.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -689,38 +737,10 @@ class _CueMapState extends State<CueMap> {
       ]));
 
   Widget _personalHeading(String title, String subtitle, {Widget? action}) =>
-      Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 16,
-        runSpacing: 12,
-        children: [
-          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title, style: _personalTheme.textTheme.headlineSmall),
-            const SizedBox(height: 3),
-            Text(subtitle, style: _personalTheme.textTheme.bodyMedium),
-          ]),
-          if (action != null) action,
-        ],
-      );
+      WorkspaceHeading(title, subtitle: subtitle, action: action, large: true);
 
-  Widget _personalScroll(List<Widget> children, {double maxWidth = 1120}) => Center(
-    child: ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: maxWidth),
-      child: ListView(padding: const EdgeInsets.fromLTRB(16, 22, 16, 32), children: children),
-    ),
-  );
-
-  Widget _personalMetric(IconData icon, String title, int value) => _personalCard(
-    Row(children: [
-      CircleAvatar(child: Icon(icon)),
-      const SizedBox(width: 12),
-      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('$value', style: _personalTheme.textTheme.headlineSmall),
-        Text(title, style: _personalTheme.textTheme.bodySmall),
-      ])),
-    ]),
-  );
+  Widget _personalScroll(List<Widget> children, {double maxWidth = 1280}) =>
+      WorkspacePage(children: children, maxWidth: maxWidth);
 
   Widget library() {
     final needle = search.trim().toLowerCase();
@@ -733,16 +753,9 @@ class _CueMapState extends State<CueMap> {
       _personalHeading('Personal roadmaps', 'Your private library on this device.',
         action: FilledButton.icon(onPressed: addSong, icon: const Icon(Icons.add), label: const Text('New roadmap'))),
       const SizedBox(height: 16),
-      LayoutBuilder(builder: (context, box) {
-        final cards = [
-          _personalMetric(Icons.library_music_outlined, 'Saved roadmaps', songs.length),
-          _personalMetric(Icons.queue_music, 'Personal setlists', sets.length),
-        ];
-        return box.maxWidth >= 560
-          ? Row(children: [Expanded(child: cards[0]), const SizedBox(width: 12), Expanded(child: cards[1])])
-          : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: cards);
-      }),
-      const SizedBox(height: 16),
+      Text('${songs.length} saved roadmaps · ${sets.length} personal setlists',
+        style: _personalTheme.textTheme.bodyMedium),
+      const SizedBox(height: 18),
       TextField(
         key: const ValueKey('personal-search'),
         decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search title, artist or key'),
@@ -754,32 +767,37 @@ class _CueMapState extends State<CueMap> {
         songs.isEmpty ? 'No personal roadmaps yet' : 'No matching roadmaps',
         songs.isEmpty ? 'Create your first arrangement here. Your worship team songs remain in the main Songs tab.' : 'Try a different title, artist or key.',
         action: songs.isEmpty ? FilledButton.icon(onPressed: addSong, icon: const Icon(Icons.add), label: const Text('Create roadmap')) : null),
-      for (final i in indices) Card(
-        clipBehavior: Clip.antiAlias,
-        child: Column(children: [
-          ListTile(
-            onTap: () => _openPersonalSong(i),
-            leading: const CircleAvatar(child: Icon(Icons.music_note_outlined)),
-            title: Text('${songs[i]['title']}', maxLines: 2, overflow: TextOverflow.ellipsis),
-            subtitle: Text([
-              if ('${songs[i]['artist'] ?? ''}'.trim().isNotEmpty) '${songs[i]['artist']}',
-              if ('${songs[i]['key'] ?? ''}'.trim().isNotEmpty) 'Key ${songs[i]['key']}',
-              '${(songs[i]['sections'] as List).length} sections',
-            ].join(' · ')),
-            trailing: const Icon(Icons.chevron_right),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-            child: Align(alignment: Alignment.centerRight, child: Wrap(spacing: 4, children: [
-              TextButton.icon(onPressed: () => export(songs[i] as Map), icon: const Icon(Icons.picture_as_pdf, size: 18), label: const Text('PDF')),
-              IconButton(onPressed: () => _duplicatePersonalSong(i), tooltip: 'Duplicate roadmap', icon: const Icon(Icons.copy_outlined, size: 19)),
-              IconButton(onPressed: () => _deletePersonalSong(i), tooltip: 'Delete roadmap', icon: const Icon(Icons.delete_outline, size: 19)),
-            ])),
-          ),
-        ]),
-      ),
+      if (indices.isNotEmpty)
+        WorkspacePanel(padding: const EdgeInsets.all(4), child: Column(children: [
+          for (var row = 0; row < indices.length; row++) ...[
+            if (row > 0) const Divider(height: 1, indent: 14, endIndent: 14),
+            _personalSongRow(indices[row]),
+          ],
+        ])),
     ]);
   }
+
+  Widget _personalSongRow(int i) => LayoutBuilder(builder: (context, box) {
+    final buttons = Wrap(spacing: 2, children: [
+      TextButton.icon(onPressed: () => export(songs[i] as Map), icon: const Icon(Icons.picture_as_pdf_outlined, size: 18), label: const Text('PDF')),
+      IconButton(onPressed: () => _duplicatePersonalSong(i), tooltip: 'Duplicate roadmap', icon: const Icon(Icons.copy_outlined, size: 19)),
+      IconButton(onPressed: () => _deletePersonalSong(i), tooltip: 'Delete roadmap', icon: const Icon(Icons.delete_outline, size: 19)),
+    ]);
+    final tile = ListTile(
+      onTap: () => _openPersonalSong(i),
+      leading: const WorkspaceGlyph(Icons.music_note_outlined),
+      title: Text('${songs[i]['title']}', maxLines: 2, overflow: TextOverflow.ellipsis),
+      subtitle: Text([
+        if ('${songs[i]['artist'] ?? ''}'.trim().isNotEmpty) '${songs[i]['artist']}',
+        if ('${songs[i]['key'] ?? ''}'.trim().isNotEmpty) 'Key ${songs[i]['key']}',
+        '${(songs[i]['sections'] as List).length} sections',
+      ].join(' · ')),
+      trailing: const Icon(Icons.chevron_right),
+    );
+    return box.maxWidth >= 650
+      ? Row(children: [Expanded(child: tile), buttons, const SizedBox(width: 8)])
+      : Column(children: [tile, Align(alignment: Alignment.centerRight, child: buttons)]);
+  });
 
   Widget _historyActions() => Wrap(
     spacing: 2,
@@ -831,8 +849,8 @@ class _CueMapState extends State<CueMap> {
   Future<void> _removeSection(Map song, Map section) async {
     final ok = await showDialog<bool>(
       context: _personalScaffoldKey.currentContext ?? context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Remove section?'),
+      builder: (ctx) => CueDialog(
+        title: const Text('Remove section?'), icon: Icons.remove_circle_outline, tone: CueDialogTone.danger,
         content: Text('Remove ${section['type']} from this arrangement? You can undo this before leaving the editor.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -851,13 +869,13 @@ class _CueMapState extends State<CueMap> {
     _history.breakGroup();
     final type = await showDialog<String>(
       context: _personalScaffoldKey.currentContext ?? context,
-      builder: (ctx) => SimpleDialog(
+      builder: (ctx) => CueChoiceDialog(
         title: const Text('Change section'),
         children: [
           for (final e in abbreviations.entries)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(ctx, e.key),
-              child: Text('${e.value} — ${e.key}'),
+            CueChoiceTile(
+              onTap: () => Navigator.pop(ctx, e.key),
+              title: '${e.value} — ${e.key}', icon: Icons.view_agenda_outlined,
             ),
         ],
       ),
@@ -871,13 +889,13 @@ class _CueMapState extends State<CueMap> {
     _selectSection(section);
     final action = await showDialog<String>(
       context: _personalScaffoldKey.currentContext ?? context,
-      builder: (ctx) => SimpleDialog(
+      builder: (ctx) => CueChoiceDialog(
         title: Text('${section['type']} • Section properties'),
         children: [
-          ListTile(leading: const Icon(Icons.edit_outlined), title: const Text('Edit cues and bars'), onTap: () => Navigator.pop(ctx, 'edit')),
-          ListTile(leading: const Icon(Icons.swap_horiz), title: const Text('Change section type'), onTap: () => Navigator.pop(ctx, 'type')),
-          ListTile(leading: const Icon(Icons.copy_outlined), title: const Text('Duplicate section'), onTap: () => Navigator.pop(ctx, 'duplicate')),
-          ListTile(leading: const Icon(Icons.delete_outline), title: const Text('Remove section'), onTap: () => Navigator.pop(ctx, 'delete')),
+          CueChoiceTile(icon: Icons.edit_outlined, title: 'Edit cues and bars', onTap: () => Navigator.pop(ctx, 'edit')),
+          CueChoiceTile(icon: Icons.swap_horiz, title: 'Change section type', onTap: () => Navigator.pop(ctx, 'type')),
+          CueChoiceTile(icon: Icons.copy_outlined, title: 'Duplicate section', onTap: () => Navigator.pop(ctx, 'duplicate')),
+          CueChoiceTile(icon: Icons.delete_outline, title: 'Remove section', onTap: () => Navigator.pop(ctx, 'delete'), destructive: true),
         ],
       ),
     );
@@ -1340,12 +1358,12 @@ class _CueMapState extends State<CueMap> {
     final available = List.generate(songs.length, (i) => i).where((i) => !current.contains(i)).toList();
     final index = await showDialog<int>(
       context: _personalScaffoldKey.currentContext ?? context,
-      builder: (ctx) => SimpleDialog(
+      builder: (ctx) => CueChoiceDialog(
         title: const Text('Add roadmap to setlist'),
         children: [
           if (available.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('No additional personal roadmaps available.')),
-          for (final i in available) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, i), child: Text('${songs[i]['title']}')),
-          SimpleDialogOption(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          for (final i in available) CueChoiceTile(onTap: () => Navigator.pop(ctx, i), title: '${songs[i]['title']}', icon: Icons.library_music_outlined),
+          CueChoiceTile(onTap: () => Navigator.pop(ctx), title: 'Cancel', icon: Icons.close, showChevron: false),
         ],
       ),
     );
@@ -1488,8 +1506,8 @@ class _CueMapState extends State<CueMap> {
                           TextButton(
                             onPressed: () => showDialog<void>(
                               context: context,
-                              builder: (ctx) => AlertDialog(
-                                title: const Text('Save failed'),
+                              builder: (ctx) => CueDialog(
+                                title: const Text('Save failed'), icon: Icons.error_outline, tone: CueDialogTone.danger,
                                 content: SingleChildScrollView(child: Text('$_saveError\n\nYour unsaved changes remain here. Copy the draft before reopening the latest team version.')),
                                 actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
                               ),
@@ -1584,7 +1602,24 @@ class _CueMapState extends State<CueMap> {
       data: localTheme,
       child: LayoutBuilder(builder: (innerContext, box) {
         final wide = box.maxWidth >= 650;
-        return Scaffold(
+        final globalSidebar = WorkspaceShellScope.hasDesktopSidebar(innerContext);
+        final desktop = globalSidebar || box.maxWidth >= workspaceDesktopWidth;
+        final destinations = [
+          if (hasDashboard) const WorkspaceDestination('Home', Icons.home_outlined),
+          const WorkspaceDestination('Roadmaps', Icons.library_music_outlined),
+          const WorkspaceDestination('Setlists', Icons.queue_music),
+          const WorkspaceDestination('Live', Icons.play_circle_outline),
+          const WorkspaceDestination('Settings', Icons.settings_outlined),
+        ];
+        final selected = hasDashboard ? selectedDestination : selectedDestination - 1;
+        void select(int i) => _personalDestination(hasDashboard ? i : i + 1);
+        return Row(children: [
+          if (desktop && !globalSidebar)
+            WorkspaceSidebar(title: cueMapAppName, width: box.maxWidth >= workspaceExpandedSidebarWidth ? 224 : 188,
+              compact: box.maxWidth < workspaceExpandedSidebarWidth, contextLabel: 'Private library',
+              destinations: destinations, bottomDestinationIndex: destinations.length - 1,
+              selectedIndex: selected, onSelected: select),
+          Expanded(key: const ValueKey('personal-main'), child: Scaffold(
           key: _personalScaffoldKey,
           appBar: AppBar(
             automaticallyImplyLeading: false,
@@ -1613,37 +1648,37 @@ class _CueMapState extends State<CueMap> {
           body: SafeArea(
             top: false,
             bottom: false,
-            child: switch (page) {
-              2 => _editorShortcuts(editor()),
-              3 => setlists(),
-              4 => _personalLive(),
-              5 => settings(),
-              _ => library(),
-            },
-          ),
-          bottomNavigationBar: Material(
-            color: localTheme.colorScheme.surface,
-            child: Center(
-              heightFactor: 1,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 720),
-                child: NavigationBar(
-                  selectedIndex: hasDashboard ? selectedDestination : selectedDestination - 1,
-                  labelBehavior: box.maxWidth < 360 ? NavigationDestinationLabelBehavior.onlyShowSelected : NavigationDestinationLabelBehavior.alwaysShow,
-                  onDestinationSelected: (i) => _personalDestination(hasDashboard ? i : i + 1),
-                  destinations: [
-                    if (hasDashboard)
-                      const NavigationDestination(icon: Icon(Icons.home_outlined), label: 'Home'),
-                    const NavigationDestination(icon: Icon(Icons.library_music_outlined), selectedIcon: Icon(Icons.library_music), label: 'Roadmaps'),
-                    const NavigationDestination(icon: Icon(Icons.queue_music), label: 'Setlists'),
-                    const NavigationDestination(icon: Icon(Icons.play_circle_outline), label: 'Live'),
-                    const NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Settings'),
-                  ],
+            child: Column(children: [
+              if (globalSidebar)
+                Material(
+                  color: localTheme.colorScheme.surface,
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      child: Wrap(spacing: 8, runSpacing: 6, children: [
+                        for (var i = hasDashboard ? 1 : 0; i < destinations.length; i++)
+                          ChoiceChip(
+                            avatar: Icon(destinations[i].icon, size: 16),
+                            label: Text(destinations[i].label),
+                            selected: selected == i,
+                            onSelected: (_) => select(i),
+                          ),
+                      ])),
+                    const Divider(height: 1),
+                  ]),
                 ),
-              ),
-            ),
+              Expanded(child: switch (page) {
+                2 => _editorShortcuts(editor()),
+                3 => setlists(),
+                4 => _personalLive(),
+                5 => settings(),
+                _ => library(),
+              }),
+            ]),
           ),
-        );
+          bottomNavigationBar: desktop ? null : WorkspaceBottomNav(
+            destinations: destinations, selectedIndex: selected, onSelected: select),
+          )),
+        ]);
       }),
     );
   }
@@ -1676,7 +1711,7 @@ class _CueEditorDialogState extends State<_CueEditorDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => CueDialog(
     title: Text('${widget.section['type']} • Musical cues'),
     content: SizedBox(
       width: 460,
@@ -1792,8 +1827,8 @@ class _SequenceDialogState extends State<_SequenceDialog> {
     String name = '', abbr = '';
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Add new label'),
+      builder: (ctx) => CueDialog(
+        title: const Text('Add new label'), icon: Icons.label_outline,
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -2030,19 +2065,17 @@ class _SequenceDialogState extends State<_SequenceDialog> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Edit Sequence',
-                      style: Theme.of(context).textTheme.headlineSmall,
-                    ),
-                  ),
-                  IconButton(
+              ClipRRect(
+                borderRadius: BorderRadius.circular(13),
+                child: CueDialogHeader(
+                  title: const Text('Edit Sequence'),
+                  icon: Icons.queue_music,
+                  trailing: IconButton(
+                    tooltip: 'Close sequence',
                     onPressed: () => Navigator.pop(context, false),
-                    icon: const Icon(Icons.close),
+                    icon: const Icon(Icons.close, color: Colors.white),
                   ),
-                ],
+                ),
               ),
               const SizedBox(height: 8),
               const Text(

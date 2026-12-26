@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 
+import 'cue_dialogs.dart';
+
 import 'shared_library.dart';
+import 'cuemap_design.dart';
+import 'team_account_creation.dart';
 import 'setlists.dart';
 import 'scheduling.dart';
 
@@ -22,7 +26,8 @@ const _roleIcons = <String, IconData>{
 
 class TeamWorkspace extends StatefulWidget {
   final Map<String, dynamic> team;
-  const TeamWorkspace({super.key, required this.team});
+  final bool initialPeople;
+  const TeamWorkspace({super.key, required this.team, this.initialPeople = false});
   @override
   State<TeamWorkspace> createState() => _TeamWorkspaceState();
 }
@@ -70,6 +75,7 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
   @override
   void initState() {
     super.initState();
+    people = widget.initialPeople;
     data = load();
   }
 
@@ -95,39 +101,14 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, change) => AlertDialog(
+        builder: (ctx, change) => CueDialog(
           insetPadding: const EdgeInsets.symmetric(
             horizontal: 16,
             vertical: 24,
           ),
-          title: Row(
-            children: [
-              CircleAvatar(
-                radius: 24,
-                child: Icon(
-                  member == null ? Icons.person_add_alt : Icons.person_outline,
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      member == null
-                          ? 'Invite a member'
-                          : '${profile?['display_name'] ?? username}',
-                      style: Theme.of(ctx).textTheme.titleLarge,
-                    ),
-                    Text(
-                      member == null ? 'Set up team access' : '@$username',
-                      style: Theme.of(ctx).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
+          title: Text(member == null ? 'Add existing member' : '${profile?['display_name'] ?? username}'),
+          subtitle: member == null ? 'Add an existing CueMap Pro account' : '@$username',
+          icon: member == null ? Icons.person_add_alt : Icons.person_outline,
           content: SizedBox(
             width: 520,
             child: SingleChildScrollView(
@@ -186,50 +167,11 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
                     ),
                     const Text('Choose what this person can manage.'),
                     const SizedBox(height: 10),
-                    for (final entry in const [
-                      (
-                        'admin',
-                        'Administrator',
-                        'Manage people, songs and services',
-                        Icons.admin_panel_settings_outlined,
-                      ),
-                      (
-                        'editor',
-                        'Editor',
-                        'Edit songs and services',
-                        Icons.edit_note,
-                      ),
-                      (
-                        'viewer',
-                        'Viewer',
-                        'View arrangements and add personal notes',
-                        Icons.visibility_outlined,
-                      ),
-                    ])
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: Material(
-                          color: permission == entry.$1
-                              ? Theme.of(ctx).colorScheme.primaryContainer
-                              : Theme.of(ctx).colorScheme.surfaceContainerLow,
-                          borderRadius: BorderRadius.circular(12),
-                          child: ListTile(
-                            leading: Icon(entry.$4),
-                            title: Text(entry.$2),
-                            subtitle: Text(entry.$3),
-                            trailing: Icon(
-                              permission == entry.$1
-                                  ? Icons.check_circle
-                                  : Icons.radio_button_unchecked,
-                            ),
-                            onTap: !canEdit || founder || owner
-                                ? null
-                                : () => change(() {
-                                    permission = entry.$1;
-                                  }),
-                          ),
-                        ),
-                      ),
+                    CuePermissionPicker(
+                      value: permission,
+                      allowGrid: false,
+                      onChanged: !canEdit || founder || owner ? null : (value) => change(() => permission = value),
+                    ),
                     if (founder || owner)
                       const Text('Administrator access is protected.'),
                   ],
@@ -375,6 +317,29 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
     }
   }
 
+  Future<void> createAccount() async {
+    if (busy) return;
+    final request = await askTeamAccount(context, '${widget.team['name']}');
+    if (!mounted || request == null || busy) return;
+    setState(() => busy = true);
+    try {
+      final credentials = await createTeamAccount(db, teamId, request);
+      if (!mounted) return;
+      await showTeamAccountCredentials(context, credentials);
+      refresh();
+    } on FunctionException catch (e) {
+      final details = e.details;
+      final message = details is Map && details['error'] is String
+        ? details['error'] as String : 'Account creation is unavailable. Ask the owner to deploy Phase 20.';
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Account creation could not be completed. Contact the owner before retrying.')));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   bool people = false;
   String search = '';
   Future<void> openPage(Widget page) async {
@@ -385,8 +350,8 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
   Future<void> remove(Map<String, dynamic> m) async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Remove member?'),
+      builder: (ctx) => CueDialog(
+        title: const Text('Remove member?'), icon: Icons.person_remove_outlined, tone: CueDialogTone.danger,
         content: const Text('This person will lose team access.'),
         actions: [
           TextButton(
@@ -423,18 +388,33 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
+    final desktop = box.maxWidth >= workspaceDesktopWidth;
+    return PopScope(canPop: !busy, child: Scaffold(
     appBar: AppBar(
-      title: Text(people ? 'People' : '${widget.team['name']}'),
+      title: Text('${widget.team['name']}', maxLines: 1, overflow: TextOverflow.ellipsis),
+      bottom: desktop ? PreferredSize(
+        preferredSize: const Size.fromHeight(60),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 4, 24, 12),
+          child: Align(alignment: Alignment.centerLeft, child: SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: false, label: Text('Services'), icon: Icon(Icons.event_outlined)),
+              ButtonSegment(value: true, label: Text('People'), icon: Icon(Icons.groups_outlined)),
+            ],
+            selected: {people}, onSelectionChanged: (v) => setState(() => people = v.first),
+          )),
+        ),
+      ) : null,
       actions: [
-        IconButton(onPressed: refresh, icon: const Icon(Icons.refresh)),
+        IconButton(onPressed: busy ? null : refresh, icon: const Icon(Icons.refresh)),
       ],
     ),
     body: FutureBuilder<Map<String, dynamic>>(
       future: data,
       builder: (context, s) {
         if (s.hasError) return Center(child: Text('${s.error}'));
-        if (!s.hasData) return const Center(child: CircularProgressIndicator());
+        if (!s.hasData) return const CueMapLoading(label: 'Loading team workspace…');
         final d = s.data!;
         final admin = d['admin'] == true;
         final editable = d['editable'] == true;
@@ -446,42 +426,32 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
           return date != null && !date.isBefore(today);
         }).toList();
         final colors = Theme.of(context).colorScheme;
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1000),
-            child: ListView(
-              padding: const EdgeInsets.all(24),
-              children: [
-                Text(
-                  people ? 'Team members' : 'Services',
-                  style: Theme.of(context).textTheme.headlineMedium,
-                ),
-                Text(
-                  people
-                      ? 'Manage access and instrument assignments.'
-                      : 'Prepare for your next worship gathering.',
-                ),
+        return WorkspacePage(maxWidth: 1280, children: [
+                WorkspaceHeading(people ? (admin ? 'Team management' : 'Team members') : 'Services', large: true,
+                  subtitle: people ? '${members.length} members' : '${upcoming.length} upcoming services'),
                 const SizedBox(height: 20),
                 if (people) ...[
+                  if (admin) ...[
+                    WorkspacePanel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      const WorkspaceHeading('Manage access', subtitle: 'Add an existing account or create a new account for this team.'),
+                      const SizedBox(height: 14),
+                      Wrap(spacing: 10, runSpacing: 10, children: [
+                        FilledButton.icon(onPressed: busy ? null : createAccount,
+                          icon: const Icon(Icons.person_add_alt), label: const Text('Create account')),
+                        OutlinedButton.icon(onPressed: busy ? null : () => edit(),
+                          icon: const Icon(Icons.person_search_outlined), label: const Text('Add existing member')),
+                      ]),
+                      if (busy) ...[const SizedBox(height: 12), const LinearProgressIndicator()],
+                    ])),
+                    const SizedBox(height: 20),
+                  ],
+                  const WorkspaceHeading('Members'),
+                  const SizedBox(height: 10),
                   TextField(
-                    onChanged: (v) => setState(() {
-                      search = v;
-                    }),
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.search),
-                      labelText: 'Find a member',
-                    ),
+                    onChanged: (v) => setState(() => search = v),
+                    decoration: const InputDecoration(prefixIcon: Icon(Icons.search), labelText: 'Find a member'),
                   ),
-                  const SizedBox(height: 12),
-                  if (admin)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: FilledButton.icon(
-                        onPressed: busy ? null : () => edit(),
-                        icon: const Icon(Icons.person_add),
-                        label: const Text('Add member'),
-                      ),
-                    ),
+                  const SizedBox(height: 8),
                   for (final raw in members)
                     if ('${raw['profiles']} ${raw['instruments']} ${raw['permission']}'
                         .toLowerCase()
@@ -513,7 +483,7 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
                         icon: const Icon(Icons.event_available_outlined),
                         label: const Text('Scheduling'),
                       ),
-                      OutlinedButton.icon(
+                      if (!desktop) OutlinedButton.icon(
                         onPressed: () => setState(() {
                           people = true;
                         }),
@@ -537,11 +507,29 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
                         ),
                       ),
                     ),
-                  for (final r in upcoming)
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: ListTile(
+                  if (upcoming.isNotEmpty)
+                    WorkspacePanel(padding: const EdgeInsets.all(4), child: Column(children: [
+                      for (var i = 0; i < upcoming.length; i++) ...[
+                        if (i > 0) const Divider(height: 1, indent: 14, endIndent: 14),
+                        _teamServiceRow(upcoming[i] as Map, editable, colors),
+                      ],
+                    ])),
+                ],
+              ]);
+      },
+    ),
+    bottomNavigationBar: desktop ? null : NavigationBar(
+      selectedIndex: people ? 1 : 0,
+      onDestinationSelected: (i) => setState(() { people = i == 1; }),
+      destinations: const [
+        NavigationDestination(icon: Icon(Icons.event), label: 'Services'),
+        NavigationDestination(icon: Icon(Icons.groups), label: 'People'),
+      ],
+    ),
+  ));
+  });
+
+  Widget _teamServiceRow(Map r, bool editable, ColorScheme colors) => ListTile(
                           leading: Container(
                             padding: const EdgeInsets.all(12),
                             decoration: BoxDecoration(
@@ -567,27 +555,7 @@ class _TeamWorkspaceState extends State<TeamWorkspace> {
                             );
                             refresh();
                           },
-                        ),
-                      ),
-                    ),
-                ],
-              ],
-            ),
-          ),
-        );
-      },
-    ),
-    bottomNavigationBar: NavigationBar(
-      selectedIndex: people ? 1 : 0,
-      onDestinationSelected: (i) => setState(() {
-        people = i == 1;
-      }),
-      destinations: const [
-        NavigationDestination(icon: Icon(Icons.event), label: 'Services'),
-        NavigationDestination(icon: Icon(Icons.groups), label: 'People'),
-      ],
-    ),
-  );
+                        );
   Widget _memberCard(Map<String, dynamic> m, bool admin) {
     final p = m['profiles'] as Map? ?? {};
     final founder = m['user_id'] == widget.team['creator'];
