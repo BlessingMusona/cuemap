@@ -2,6 +2,10 @@ import 'owner_telemetry.dart';
 import 'dart:convert';
 import 'dart:math';
 
+import 'cloud_autosave.dart';
+import 'section_types.dart';
+import 'section_palette.dart';
+
 import 'personal_notes.dart';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -169,6 +173,7 @@ class CueMap extends StatefulWidget {
   final VoidCallback? onBack;
   final Map<String, dynamic>? sharedSong;
   final bool sharedEditable;
+  final bool allowSharedEdit;
   final String? roadmapId;
   final Future<String> Function(Map<String, dynamic>)? onSharedSave;
   const CueMap(
@@ -178,6 +183,7 @@ class CueMap extends StatefulWidget {
     this.onBack,
     this.sharedSong,
     this.sharedEditable = false,
+    this.allowSharedEdit = false,
     this.onSharedSave,
     this.roadmapId,
   });
@@ -193,6 +199,12 @@ class _CueMapState extends State<CueMap> {
   late String theme;
   bool sequence = false;
   bool sharedBusy = false;
+  late bool _editingShared = widget.sharedEditable;
+  bool _autoRequested = false;
+  late final CloudAutosave _cloudSave = CloudAutosave(
+    needsSave: () => mounted && _dirty,
+    write: _saveSharedOnce,
+  );
   bool _allowLeave = false;
   bool _leaveDialog = false;
   String? _saveError;
@@ -204,8 +216,8 @@ class _CueMapState extends State<CueMap> {
   int _historyEpoch = 0;
 
   bool get _shared => widget.sharedSong != null;
-  bool get _editable => !_shared || widget.sharedEditable;
-  bool get _dirty => _shared && widget.sharedEditable &&
+  bool get _editable => !_shared || _editingShared;
+  bool get _dirty => _shared && _editingShared &&
       (_savedSharedSong == null ||
        jsonEncode(songs.first) != jsonEncode(_savedSharedSong));
 
@@ -226,12 +238,25 @@ class _CueMapState extends State<CueMap> {
     }
   }
 
+  void _storeUsedCustomLabels(Map song) {
+    if (!_shared) return;
+    final saved = roadmapSectionLabels(song);
+    for (final section in (song['sections'] as List).whereType<Map>()) {
+      final type = '${section['type']}';
+      if (sectionFamily(type) == null && abbreviations[type] != null) {
+        saved[type] = abbreviations[type]!;
+      }
+    }
+    if (saved.isNotEmpty) song['section_labels'] = saved;
+  }
+
   void _edit(Map song, VoidCallback mutation, {String? field}) {
-    if (!_editable || sharedBusy || !mounted) return;
+    if (!_editable || !mounted) return;
     _bindHistory(song);
     final before = _snapshot(song);
     setState(() {
       mutation();
+      _storeUsedCustomLabels(song);
       _history.record(before, _snapshot(song), field: field);
       if (_shared && !_dirty) _saveError = null;
     });
@@ -239,7 +264,7 @@ class _CueMapState extends State<CueMap> {
   }
 
   void _restore(Map song, {required bool redo}) {
-    if (!_editable || sharedBusy) return;
+    if (!_editable || !mounted) return;
     _bindHistory(song);
     final data = redo
         ? _history.redo(_snapshot(song))
@@ -282,11 +307,16 @@ class _CueMapState extends State<CueMap> {
     }
   }
 
-  Future<bool> _saveShared() async {
-    if (!_shared || !widget.sharedEditable || sharedBusy) return false;
+  Future<bool> _saveShared() {
+    if (!_shared || !_editingShared || widget.onSharedSave == null) {
+      return Future.value(false);
+    }
+    return _cloudSave.flush();
+  }
+
+  Future<bool> _saveSharedOnce() async {
+    if (!mounted || !_shared || !_editingShared || widget.onSharedSave == null) return false;
     if (!_dirty) return true;
-    FocusManager.instance.primaryFocus?.unfocus();
-    _history.breakGroup();
     final data = _copy(songs.first as Map);
     ensureSectionIds(data);
     setState(() {
@@ -300,7 +330,6 @@ class _CueMapState extends State<CueMap> {
         _roadmapId = id;
         _savedSharedSong = _copy(data);
       });
-      _notify('Roadmap saved to team.');
       return true;
     } catch (e) {
       if (mounted) {
@@ -330,34 +359,73 @@ class _CueMapState extends State<CueMap> {
   }
 
   Future<void> _requestLeave() async {
-    if (!mounted || sharedBusy || _leaveDialog) return;
-    if (!_dirty) {
+    if (!mounted || _leaveDialog) return;
+    if (!_dirty && !sharedBusy) {
       Navigator.of(context).pop();
       return;
     }
     _leaveDialog = true;
-    final choice = await showDialog<String>(
-      context: context,
-      builder: (ctx) => CueDialog(
-        title: const Text('Unsaved team changes'), icon: Icons.edit_note_rounded,
-        content: const Text('Save this arrangement before leaving, or discard your unsaved changes. The last saved version will remain available to the team.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, 'cancel'), child: const Text('Keep editing')),
-          TextButton(onPressed: () => Navigator.pop(ctx, 'discard'), child: const Text('Discard')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, 'save'), child: const Text('Save and leave')),
-        ],
-      ),
-    );
-    _leaveDialog = false;
-    if (!mounted) return;
-    if (choice == 'save' && !await _saveShared()) return;
-    if (!mounted || (choice != 'save' && choice != 'discard')) return;
+    try {
+      if (_saveError == null && (_roadmapId != null || _autoRequested)) {
+        if (await _saveShared() && mounted && !_dirty) {
+          _finishLeave();
+          return;
+        }
+      }
+      if (!mounted) return;
+      _cloudSave.cancelPending();
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (ctx) => CueDialog(
+          title: const Text('Unsaved team changes'), icon: Icons.edit_note_rounded,
+          content: const Text('Your draft has not been saved to the cloud. Retry saving, keep editing, or discard only the unsaved changes.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, 'cancel'), child: const Text('Keep editing')),
+            TextButton(onPressed: () => Navigator.pop(ctx, 'discard'), child: const Text('Discard')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, 'save'), child: const Text('Save and leave')),
+          ],
+        ),
+      );
+      if (!mounted || (choice != 'save' && choice != 'discard')) return;
+      if (choice == 'save' && (!await _saveShared() || _dirty)) return;
+      if (!mounted) return;
+      _finishLeave();
+    } finally {
+      _leaveDialog = false;
+    }
+  }
+
+  void _finishLeave() {
+    _cloudSave.cancelPending();
     setState(() => _allowLeave = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
         Navigator.of(context).pop();
       }
     });
+  }
+
+  Future<void> _enableSharedEditor() async {
+    if (!widget.allowSharedEdit || widget.onSharedSave == null || _editingShared) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => CueDialog(
+        title: const Text('Edit shared roadmap'),
+        icon: Icons.edit_note,
+        content: const Text('Edits save automatically to the team library. Other services using this same arrangement will receive the changes too.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Edit roadmap')),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    setState(() {
+      _editingShared = true;
+      ensureSectionIds(songs.first as Map);
+      sequence = true;
+    });
+    if (_dirty) save();
   }
 
   Widget _editorShortcuts(Widget child) => CallbackShortcuts(
@@ -398,8 +466,12 @@ class _CueMapState extends State<CueMap> {
     _roadmapId = widget.roadmapId;
     if (_shared) {
       songs = [_copy(widget.sharedSong!)];
+      abbreviations.addAll(roadmapSectionLabels(widget.sharedSong!));
       if (_roadmapId != null) _savedSharedSong = _copy(widget.sharedSong!);
-      if (widget.sharedEditable) ensureSectionIds(songs.first as Map);
+      if (_editingShared) {
+        ensureSectionIds(songs.first as Map);
+        if (_roadmapId != null && _dirty) _cloudSave.schedule();
+      }
       page = 2;
       sequence = true;
     } else {
@@ -412,12 +484,19 @@ class _CueMapState extends State<CueMap> {
 
   @override
   void dispose() {
+    _cloudSave.dispose();
     _personalSearchController.dispose();
     super.dispose();
   }
 
   void save() {
-    if (widget.sharedSong != null) return;
+    if (_shared) {
+      if (_editingShared) {
+        _autoRequested = true;
+        _cloudSave.schedule();
+      }
+      return;
+    }
     widget.prefs.setString('${widget.userId}:songs', jsonEncode(songs));
     widget.prefs.setString('${widget.userId}:sets', jsonEncode(sets));
     widget.prefs.setString(
@@ -441,7 +520,7 @@ class _CueMapState extends State<CueMap> {
     });
   }
 
-  String label(String type) => abbreviations[type] ?? type;
+  String label(String type) => sectionAbbreviation(type, abbreviations);
   Future<String?> ask(String title, String value) async {
     var v = value;
     return showDialog<String>(
@@ -480,6 +559,15 @@ class _CueMapState extends State<CueMap> {
       _edit(song, () {
         song['sections'] = draft;
         ensureSectionIds(song);
+        if (_shared) {
+          final saved = roadmapSectionLabels(song);
+          for (final entry in labels.entries) {
+            if (sectionFamily(entry.key) == null && !abbreviations.containsKey(entry.key)) {
+              saved[entry.key] = entry.value;
+            }
+          }
+          if (saved.isNotEmpty) song['section_labels'] = saved;
+        }
         abbreviations = labels;
         _historyEpoch++;
       });
@@ -638,34 +726,30 @@ class _CueMapState extends State<CueMap> {
             ),
             const Divider(),
             for (final s in song['sections'])
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
+              Container(
+                decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Color(0xffeeeeee)))),
+                padding: const EdgeInsets.symmetric(vertical: 9),
                 child: Row(
                   children: [
                     Container(
-                      width: 34,
-                      height: 34,
+                      constraints: const BoxConstraints(minWidth: 42, minHeight: 36),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(),
+                        color: const Color(0xfff7ebd9),
+                        borderRadius: BorderRadius.circular(8),
                       ),
-                      child: Text(label(s['type'])),
+                      child: Text(label(s['type']), style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xff83531d))),
                     ),
-                    const SizedBox(width: 8),
-                    if ('${s['cue']}${s['bars'] ?? ''}'.isNotEmpty)
-                      Expanded(
-                        child: Container(
-                          padding: const EdgeInsets.all(7),
-                          decoration: BoxDecoration(
-                            border: Border.all(),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            '${s['cue']}${(s['bars'] ?? '').isEmpty ? '' : ' (${s['bars']} bars)'}',
-                          ),
-                        ),
-                      ),
+                    const SizedBox(width: 12),
+                    Expanded(child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${s['type']}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                        if ('${s['cue'] ?? ''}${s['bars'] ?? ''}'.isNotEmpty)
+                          Text('${s['cue'] ?? ''}${(s['bars'] ?? '').isEmpty ? '' : ' (${s['bars']} bars)'}'),
+                      ],
+                    )),
                   ],
                 ),
               ),
@@ -815,12 +899,12 @@ class _CueMapState extends State<CueMap> {
     children: [
       IconButton(
         tooltip: 'Undo arrangement change',
-        onPressed: _history.canUndo && !sharedBusy ? _undo : null,
+        onPressed: _history.canUndo ? _undo : null,
         icon: const Icon(Icons.undo),
       ),
       IconButton(
         tooltip: 'Redo arrangement change',
-        onPressed: _history.canRedo && !sharedBusy ? _redo : null,
+        onPressed: _history.canRedo ? _redo : null,
         icon: const Icon(Icons.redo),
       ),
     ],
@@ -880,15 +964,14 @@ class _CueMapState extends State<CueMap> {
     _history.breakGroup();
     final type = await showDialog<String>(
       context: _personalScaffoldKey.currentContext ?? context,
-      builder: (ctx) => CueChoiceDialog(
+      builder: (ctx) => CueDialog(
         title: const Text('Change section'),
-        children: [
-          for (final e in abbreviations.entries)
-            CueChoiceTile(
-              onTap: () => Navigator.pop(ctx, e.key),
-              title: '${e.value} — ${e.key}', icon: Icons.view_agenda_outlined,
-            ),
-        ],
+        icon: Icons.swap_horiz,
+        content: SectionPalette(
+          labels: abbreviations,
+          onPick: (value) => Navigator.pop(ctx, value),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel'))],
       ),
     );
     if (type != null && mounted) {
@@ -935,22 +1018,11 @@ class _CueMapState extends State<CueMap> {
         const SizedBox(height: 4),
         const Text('Tap to append', style: TextStyle(fontSize: 12)),
         const SizedBox(height: 12),
-        for (final type in ['Intro', 'Verse 1', 'Verse 2', 'Pre-Chorus', 'Chorus', 'Bridge', 'Refrain', 'Turnaround', 'Instrumental', 'Tag', 'Outro'])
-          Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                alignment: Alignment.centerLeft,
-              ),
-              onPressed: () => _appendSection(song, type),
-              child: Row(children: [
-                SizedBox(width: 34, child: Text(label(type), style: const TextStyle(fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis)),
-                const SizedBox(width: 5),
-                Expanded(child: Text(type, overflow: TextOverflow.ellipsis)),
-              ]),
-            ),
-          ),
+        SectionPalette(
+          labels: abbreviations,
+          families: const ['Verse', 'Chorus', 'Bridge', 'Pre-Chorus', 'Intro', 'Outro', 'Refrain', 'Turnaround', 'Instrumental', 'Tag'],
+          onPick: (type) => _appendSection(song, type),
+        ),
         TextButton.icon(
           onPressed: () => addSection(song),
           icon: const Icon(Icons.apps),
@@ -1100,6 +1172,10 @@ class _CueMapState extends State<CueMap> {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.stretch,
                                     children: [
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 2, bottom: 3),
+                                        child: Text('${s['type']}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87)),
+                                      ),
                                       TextFormField(
                                         key: ValueKey('cue-$id-$_historyEpoch'),
                                         initialValue: (s['cue'] ?? '').toString(),
@@ -1287,7 +1363,7 @@ class _CueMapState extends State<CueMap> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         if (left) ...[
-                          SizedBox(width: 190, child: _palette(song)),
+                          SizedBox(width: 224, child: _palette(song)),
                           const SizedBox(width: 10),
                         ],
                         Expanded(child: _paper(song)),
@@ -1479,7 +1555,7 @@ class _CueMapState extends State<CueMap> {
           : _dirty
               ? Theme.of(context).colorScheme.tertiary
               : Theme.of(context).colorScheme.primary;
-      final editableBody = widget.sharedEditable ? Column(
+      final editableBody = _editingShared ? Column(
         children: [
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
@@ -1493,7 +1569,7 @@ class _CueMapState extends State<CueMap> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    sharedBusy ? 'Saving to team…' : _saveError != null ? 'Save failed • Draft kept here' : _dirty ? 'Unsaved team changes' : 'Saved to team',
+                    sharedBusy ? 'Saving to cloud…' : _saveError != null ? 'Save failed • Draft kept here' : _dirty ? (_roadmapId == null && !_autoRequested ? 'New arrangement • edit to autosave' : 'Changes pending • Autosave') : 'Saved to team',
                     style: TextStyle(color: statusColor, fontWeight: FontWeight.w600, fontSize: 13),
                   ),
                 ),
@@ -1525,7 +1601,7 @@ class _CueMapState extends State<CueMap> {
                             ),
                             child: const Text('Details'),
                           ),
-                          TextButton(onPressed: () => setState(() => _saveError = null), child: const Text('Dismiss')),
+                          TextButton(onPressed: sharedBusy ? null : _saveShared, child: const Text('Retry save')),
                         ],
                       ),
                     ],
@@ -1539,12 +1615,19 @@ class _CueMapState extends State<CueMap> {
       final scaffold = Scaffold(
         appBar: AppBar(
           leading: BackButton(onPressed: _requestLeave),
-          title: Text(widget.sharedEditable ? 'Roadmap' : 'Roadmap • View only', maxLines: 1, overflow: TextOverflow.ellipsis),
+          title: Text(_editingShared ? 'Roadmap' : 'Roadmap • View only', maxLines: 1, overflow: TextOverflow.ellipsis),
           actions: [
-            if (widget.sharedEditable)
+            if (!_editingShared && widget.allowSharedEdit && widget.onSharedSave != null)
+              TextButton.icon(
+                key: const ValueKey('roadmap-enable-edit'),
+                onPressed: _enableSharedEditor,
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                label: const Text('Edit roadmap'),
+              ),
+            if (_editingShared && _dirty)
               TextButton(
-                onPressed: sharedBusy || !_dirty ? null : _saveShared,
-                child: Text(sharedBusy ? 'Saving…' : 'Save to team'),
+                onPressed: sharedBusy ? null : _saveShared,
+                child: Text(sharedBusy ? 'Saving…' : 'Save now'),
               ),
             if (_roadmapId != null && _savedSharedSong != null)
               IconButton(
@@ -1572,9 +1655,7 @@ class _CueMapState extends State<CueMap> {
             ),
           ],
         ),
-        body: AbsorbPointer(
-          absorbing: sharedBusy,
-          child: widget.sharedEditable
+        body: _editingShared
               ? editableBody
               : ListView(
                   padding: const EdgeInsets.all(16),
@@ -1587,14 +1668,13 @@ class _CueMapState extends State<CueMap> {
                     ),
                   ],
                 ),
-        ),
       );
       return PopScope<Object?>(
         canPop: _allowLeave || (!_dirty && !sharedBusy),
         onPopInvokedWithResult: (didPop, result) {
           if (!didPop) _requestLeave();
         },
-        child: widget.sharedEditable ? _editorShortcuts(scaffold) : scaffold,
+        child: _editingShared ? _editorShortcuts(scaffold) : scaffold,
       );
     }
     final hasDashboard = widget.onBack != null || Navigator.of(context).canPop();
@@ -1780,42 +1860,6 @@ class _SequenceDialog extends StatefulWidget {
 class _SequenceDialogState extends State<_SequenceDialog> {
   final leftScroll = ScrollController();
   final rightScroll = ScrollController();
-  static const groups = [
-    ['Verse', 'Verse 1', 'Verse 2', 'Verse 3', 'Verse 4'],
-    ['Chorus', 'Chorus 1', 'Chorus 2'],
-    ['Bridge', 'Bridge 1', 'Bridge 2', 'Bridge 3'],
-    ['Intro', 'Intro 1', 'Intro 2', 'Outro', 'Ending'],
-    [
-      'Instrumental',
-      'Instrumental 1',
-      'Instrumental 2',
-      'Interlude',
-      'Interlude 1',
-      'Interlude 2',
-    ],
-    ['Tag', 'Turnaround', 'Vamp', 'Refrain'],
-    ['Pre-Chorus', 'Post-Chorus', 'Breakdown', 'Solo'],
-  ];
-  static const extra = {
-    'Chorus 1': 'C1',
-    'Chorus 2': 'C2',
-    'Bridge 3': 'B3',
-    'Intro 1': 'I1',
-    'Intro 2': 'I2',
-    'Instrumental 1': 'Inst1',
-    'Instrumental 2': 'Inst2',
-    'Interlude 1': 'Int1',
-    'Interlude 2': 'Int2',
-    'Post-Chorus': 'PoC',
-  };
-  @override
-  void initState() {
-    super.initState();
-    for (final e in extra.entries) {
-      widget.labels.putIfAbsent(e.key, () => e.value);
-    }
-  }
-
   @override
   void dispose() {
     leftScroll.dispose();
@@ -1832,6 +1876,22 @@ class _SequenceDialogState extends State<_SequenceDialog> {
         'bars': '',
       }),
     );
+  }
+
+  Future<void> _changeDraftType(Map<String, dynamic> section) async {
+    final type = await showDialog<String>(
+      context: context,
+      builder: (ctx) => CueDialog(
+        title: const Text('Change section'),
+        icon: Icons.swap_horiz,
+        content: SectionPalette(
+          labels: widget.labels,
+          onPick: (choice) => Navigator.pop(ctx, choice),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel'))],
+      ),
+    );
+    if (type != null && mounted) setState(() => section['type'] = type);
   }
 
   Future<void> custom() async {
@@ -1874,23 +1934,6 @@ class _SequenceDialogState extends State<_SequenceDialog> {
     setState(() => widget.labels[name] = abbr);
   }
 
-  Widget chip(String type) {
-    final text = '${widget.labels[type] ?? type} · $type';
-    return Draggable<String>(
-      data: type,
-      feedback: Material(
-        elevation: 4,
-        borderRadius: BorderRadius.circular(6),
-        child: Padding(padding: const EdgeInsets.all(8), child: Text(text)),
-      ),
-      child: ActionChip(
-        avatar: const Icon(Icons.drag_indicator, size: 15),
-        label: Text(text),
-        onPressed: () => append(type),
-      ),
-    );
-  }
-
   Widget target(int index, Widget child) => DragTarget<String>(
     onAcceptWithDetails: (d) => append(d.data, index),
     builder: (ctx, candidates, rejected) => Container(
@@ -1919,7 +1962,7 @@ class _SequenceDialogState extends State<_SequenceDialog> {
         child: Container(
           decoration: BoxDecoration(
             border: Border.all(color: Theme.of(context).dividerColor),
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(12),
           ),
           child: Column(
             children: [
@@ -1950,7 +1993,21 @@ class _SequenceDialogState extends State<_SequenceDialog> {
                                 index: i,
                                 child: const Icon(Icons.drag_indicator),
                               ),
-                              title: Text('${s['type']}'),
+                              title: Row(children: [
+                                Container(
+                                  constraints: const BoxConstraints(minWidth: 35),
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: Theme.of(ctx).colorScheme.primaryContainer,
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(sectionAbbreviation('${s['type']}', widget.labels),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(color: Theme.of(ctx).colorScheme.onPrimaryContainer, fontWeight: FontWeight.w700, fontSize: 12)),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(child: Text('${s['type']}', maxLines: 2, overflow: TextOverflow.ellipsis)),
+                              ]),
                               subtitle: (s['cue'] ?? '').toString().isEmpty
                                   ? null
                                   : Text(
@@ -1959,26 +2016,36 @@ class _SequenceDialogState extends State<_SequenceDialog> {
                                       overflow: TextOverflow.ellipsis,
                                     ),
                               trailing: PopupMenuButton<String>(
-                                icon: const Icon(Icons.edit_outlined),
-                                onSelected: (v) => setState(() {
-                                  if (v == 'duplicate') {
-                                    widget.draft.insert(i + 1, {
-                                      ...Map<String, dynamic>.from(s),
-                                      'section_id': newSectionId(),
-                                    });
-                                  } else {
-                                    widget.draft.removeAt(i);
+                                icon: const Icon(Icons.more_horiz),
+                                tooltip: 'Section options',
+                                onSelected: (v) {
+                                  if (v == 'type') {
+                                    _changeDraftType(s);
+                                    return;
                                   }
-                                }),
-                                itemBuilder: (_) => const [
-                                  PopupMenuItem(
-                                    value: 'duplicate',
-                                    child: Text('Duplicate'),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'remove',
-                                    child: Text('Remove'),
-                                  ),
+                                  setState(() {
+                                    final index = widget.draft.indexOf(s);
+                                    if (index < 0) return;
+                                    if (v == 'duplicate') {
+                                      widget.draft.insert(index + 1, {
+                                        ...Map<String, dynamic>.from(s),
+                                        'section_id': newSectionId(),
+                                      });
+                                    } else if (v == 'remove') {
+                                      widget.draft.removeAt(index);
+                                    } else if (v == 'up' && index > 0) {
+                                      widget.draft.insert(index - 1, widget.draft.removeAt(index));
+                                    } else if (v == 'down' && index + 1 < widget.draft.length) {
+                                      widget.draft.insert(index + 1, widget.draft.removeAt(index));
+                                    }
+                                  });
+                                },
+                                itemBuilder: (_) => [
+                                  const PopupMenuItem(value: 'type', child: Text('Change type / number')),
+                                  const PopupMenuItem(value: 'duplicate', child: Text('Duplicate')),
+                                  if (i > 0) const PopupMenuItem(value: 'up', child: Text('Move up')),
+                                  if (i + 1 < widget.draft.length) const PopupMenuItem(value: 'down', child: Text('Move down')),
+                                  const PopupMenuItem(value: 'remove', child: Text('Remove')),
                                 ],
                               ),
                             ),
@@ -2008,64 +2075,41 @@ class _SequenceDialogState extends State<_SequenceDialog> {
       ),
     ],
   );
-  Widget palette() {
-    final grouped = groups.expand((g) => g).toSet();
-    final customLabels = widget.labels.keys.where((k) => !grouped.contains(k));
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          'Available sections',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        const SizedBox(height: 8),
-        Expanded(
-          child: Container(
-            decoration: BoxDecoration(
-              border: Border.all(color: Theme.of(context).dividerColor),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Scrollbar(
+  Widget palette() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text('Section library', style: Theme.of(context).textTheme.titleMedium),
+      const SizedBox(height: 8),
+      Expanded(
+        child: Container(
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerLow,
+            border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Scrollbar(
+            controller: rightScroll,
+            child: ListView(
               controller: rightScroll,
-              child: ListView(
-                controller: rightScroll,
-                padding: const EdgeInsets.all(10),
-                children: [
-                  for (final g in groups) ...[
-                    Wrap(
-                      spacing: 5,
-                      runSpacing: 4,
-                      children: [
-                        for (final t in g)
-                          if (widget.labels.containsKey(t)) chip(t),
-                      ],
-                    ),
-                    const Divider(),
-                  ],
-                  if (customLabels.isNotEmpty)
-                    Wrap(
-                      spacing: 5,
-                      runSpacing: 4,
-                      children: customLabels.map(chip).toList(),
-                    ),
-                  TextButton.icon(
-                    onPressed: custom,
-                    icon: const Icon(Icons.add_circle_outline),
-                    label: const Text('Add new label'),
-                  ),
-                ],
-              ),
+              padding: const EdgeInsets.all(12),
+              children: [
+                SectionPalette(
+                  labels: widget.labels,
+                  onPick: append,
+                  onCustom: custom,
+                  draggable: true,
+                ),
+              ],
             ),
           ),
         ),
-      ],
-    );
-  }
+      ),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final narrow = size.width < 650;
     return Dialog(
       insetPadding: const EdgeInsets.all(12),
       child: SizedBox(
@@ -2079,8 +2123,9 @@ class _SequenceDialogState extends State<_SequenceDialog> {
               ClipRRect(
                 borderRadius: BorderRadius.circular(13),
                 child: CueDialogHeader(
-                  title: const Text('Edit Sequence'),
+                  title: const Text('Sequence builder'),
                   icon: Icons.queue_music,
+                  dense: true,
                   trailing: IconButton(
                     tooltip: 'Close sequence',
                     onPressed: () => Navigator.pop(context, false),
@@ -2090,11 +2135,11 @@ class _SequenceDialogState extends State<_SequenceDialog> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Build your arrangement by tapping sections or dragging them into order. Changes apply when you save the sequence.',
+                'Tap a section or its number to add it. Drag to change the order.',
               ),
               const SizedBox(height: 12),
               Expanded(
-                child: narrow
+                child: LayoutBuilder(builder: (context, box) => box.maxWidth < 640
                     ? Column(
                         children: [
                           Expanded(child: current()),
@@ -2105,11 +2150,11 @@ class _SequenceDialogState extends State<_SequenceDialog> {
                     : Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Expanded(child: current()),
-                          const SizedBox(width: 12),
-                          Expanded(child: palette()),
+                          Expanded(flex: 6, child: current()),
+                          const SizedBox(width: 14),
+                          Expanded(flex: 5, child: palette()),
                         ],
-                      ),
+                      )),
               ),
               const Divider(),
               Row(
@@ -2122,7 +2167,7 @@ class _SequenceDialogState extends State<_SequenceDialog> {
                   const SizedBox(width: 8),
                   FilledButton(
                     onPressed: () => Navigator.pop(context, true),
-                    child: const Text('Save Sequence'),
+                    child: const Text('Done'),
                   ),
                 ],
               ),

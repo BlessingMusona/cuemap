@@ -19,6 +19,20 @@ class ScheduleRepository {
     }
   }
 
+  /// Lightweight home feed. Do not download every member's assignments or
+  /// load availability, templates and notifications just to show this tab.
+  Future<List<ScheduleAssignment>> loadMyAssignments(String teamId) async {
+    final uid = db.auth.currentUser?.id;
+    if (uid == null) throw StateError('Sign in again to view assignments.');
+    final rows = await _all((start, end) async =>
+      await db.from('cuemap_service_assignments')
+        .select('id,service_id,user_id,role,status')
+        .eq('team_id', teamId).eq('user_id', uid)
+        .order('id').range(start, end));
+    if (db.auth.currentUser?.id != uid) throw StateError('Your session changed.');
+    return rows.map(ScheduleAssignment.new).toList();
+  }
+
   Future<ScheduleData> load(String teamId) async {
     final uid = db.auth.currentUser?.id;
     if (uid == null) throw StateError('Sign in again to access scheduling.');
@@ -95,6 +109,19 @@ class ScheduleRepository {
       await db.rpc('cuemap_assign_service_member',
         params: {'p_service':serviceId,'p_user':userId,'p_role':role});
     }
+  }
+
+  Future<ServiceRoleBatchResult> inviteRoles(
+    String serviceId, String userId, Iterable<String> roles, {bool confirmNow = false}
+  ) async {
+    final actor = db.auth.currentUser?.id;
+    if (actor == null) throw StateError('Sign in again to manage service people.');
+    return submitServiceRoles(roles, (role) async {
+      if (db.auth.currentUser?.id != actor) throw StateError('Your session changed.');
+      // Existing RPCs derive the service team, require an admin/owner, check
+      // membership, and reject a duplicate service/person/role combination.
+      await invite(serviceId, userId, role, confirmNow: confirmNow);
+    });
   }
 
   Future<void> confirmAssignment(String assignmentId) async {

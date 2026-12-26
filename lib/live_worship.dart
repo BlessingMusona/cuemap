@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'section_types.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -491,7 +493,7 @@ class _LiveWorshipPageState extends State<LiveWorshipPage> with WidgetsBindingOb
     }
   }
 
-  String _abbr(LiveCue cue) => widget.abbreviations[cue.type] ?? cue.type;
+  String _abbr(LiveCue cue) => sectionAbbreviation(cue.type, widget.abbreviations);
 
   Widget _icon({
     required String tooltip,

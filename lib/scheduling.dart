@@ -9,6 +9,7 @@ import 'personal_schedule.dart';
 import 'workspace_tabs.dart';
 import 'cuemap_design.dart';
 import 'schedule_repository.dart';
+import 'service_people.dart';
 import 'service_plan.dart' show addCalendarDays,calendarDay,monthStart,calendarCells;
 import 'setlists.dart' show openTeamService;
 
@@ -404,22 +405,53 @@ class _TeamSchedulingState extends _ScheduleScreen<TeamSchedulingPage> {
 }
 
 class ServiceSchedulingPage extends StatefulWidget {
-  const ServiceSchedulingPage({super.key,required this.teamId,required this.serviceId});
-  final String teamId,serviceId;
+  const ServiceSchedulingPage({
+    super.key, required this.teamId, required this.serviceId, this.fromSetlist = false,
+  });
+  final String teamId, serviceId;
+  final bool fromSetlist;
   @override State<ServiceSchedulingPage> createState()=>_ServiceSchedulingState();
 }
 
 class _ServiceSchedulingState extends _ScheduleScreen<ServiceSchedulingPage> {
   @override String get teamId=>widget.teamId;
 
-  Future<void> invite(ScheduleData data,ScheduleService service) async {
-    if(!data.canManage) return;
-    final picked=await showDialog<_AssignmentChoice>(context:context,builder:(_)=>_AssignDialog(data:data,service:service));
-    if(picked!=null&&mounted) {
-      await perform(
-        ()=>repository.invite(service.id,picked.userId,picked.role,confirmNow:picked.confirmNow),
-        picked.confirmNow?'Assignment confirmed by admin.':'Invitation created.',
-      );
+  Future<void> invite(ScheduleData data, ScheduleService service, [String? userId]) async {
+    if (!data.canManage || busy) return;
+    final picked = await showDialog<ServiceRoleChoice>(context: context, builder: (_) =>
+      ServiceRolePicker(data: data, service: service, initialUserId: userId));
+    if (picked == null || !mounted || busy) return;
+    setState(() => busy = true);
+    try {
+      final result = await repository.inviteRoles(service.id, picked.userId, picked.roles,
+        confirmNow: picked.confirmNow);
+      if (!mounted) return;
+      if (result.complete) {
+        message(picked.confirmNow
+          ? '${result.added.length} ${result.added.length == 1 ? 'role' : 'roles'} confirmed.'
+          : '${result.added.length} ${result.added.length == 1 ? 'invitation' : 'invitations'} created.');
+      } else {
+        // Each existing role RPC is its own transaction. Tell the admin
+        // exactly what was saved and what failed, then reload the roster.
+        await showDialog<void>(context: context, builder: (ctx) => CueDialog(
+          title: Text(result.added.isEmpty ? 'Roles could not be added' : 'Some roles could not be added'),
+          icon: Icons.info_outline,
+          scrollable: true,
+          content: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            if (result.added.isNotEmpty) Text('Added: ${result.added.join(', ')}'),
+            for (final entry in result.failed.entries)
+              Padding(padding: const EdgeInsets.only(top: 8), child: Text('${entry.key}: ${entry.value}')),
+          ]),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+        ));
+      }
+    } catch (error) {
+      message('$error');
+    } finally {
+      if (mounted) {
+        setState(() => busy = false);
+        refresh();
+      }
     }
   }
 
@@ -468,33 +500,19 @@ class _ServiceSchedulingState extends _ScheduleScreen<ServiceSchedulingPage> {
     );
   }
 
-  @override Widget build(BuildContext context)=>screen('Service schedule',(data){
-    final service=data.service(widget.serviceId);
-    if(service==null) return const Center(child:Text('This service is unavailable.'));
-    final assignments=data.forService(service.id);
-    final rehearsals=data.rehearsalsFor(service.id);
-    final past=service.date?.isBefore(calendarDay(DateTime.now()))==true;
-    final accepted=assignments.where((a)=>a.status=='accepted').length;
-    final confirmed=assignments.where((a)=>a.isConfirmed).length;
-    final pending=assignments.where((a)=>a.status=='pending').length;
-    final declined=assignments.where((a)=>a.status=='declined').length;
-    final own=data.member(data.userId);
-    final editable=data.canManage||own?.permission=='editor';
-    final people=Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Wrap(alignment:WrapAlignment.spaceBetween,crossAxisAlignment:WrapCrossAlignment.center,spacing:8,runSpacing:8,children:[
-        Text('Assigned roles',style:Theme.of(context).textTheme.titleLarge),
-        if(data.canManage) FilledButton.icon(onPressed:()=>invite(data,service),icon:const Icon(Icons.person_add_alt),label:const Text('Invite musician')),
-      ]),
-      const SizedBox(height:8),
-      if(assignments.isEmpty) _empty('No musicians assigned yet.',icon:Icons.groups_outlined),
-      for(final a in assignments) _InvitationCard(
-        title:data.memberName(a.userId),subtitle:a.role,assignment:a,
-        onRespond:a.userId==data.userId&&!past?(status)=>respond(a,status):null,
-        onConfirm:data.canManage&&a.canConfirm?()=>confirmAssignment(a):null,
-        onRemove:data.canManage?()=>remove(a):null,
-        warnings:data.canManage?data.assignmentWarnings(service,a.userId):const [],
-      ),
-    ]);
+  @override Widget build(BuildContext context) => screen('Service people', (data) {
+    final service = data.service(widget.serviceId);
+    if (service == null) return const Center(child: Text('This service is unavailable.'));
+    final rehearsals = data.rehearsalsFor(service.id);
+    final own = data.member(data.userId);
+    final editable = data.canManage || (own?.approved == true && own?.permission == 'editor');
+    final people = ServicePeopleRoster(
+      data: data, service: service, today: DateTime.now(),
+      onAdd: (id) => invite(data, service, id),
+      onRespond: respond,
+      onConfirm: confirmAssignment,
+      onRemove: remove,
+    );
     final rehearsalList=Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Wrap(alignment:WrapAlignment.spaceBetween,crossAxisAlignment:WrapCrossAlignment.center,spacing:8,runSpacing:8,children:[
         Text('Rehearsals',style:Theme.of(context).textTheme.titleLarge),
@@ -510,131 +528,50 @@ class _ServiceSchedulingState extends _ScheduleScreen<ServiceSchedulingPage> {
         trailing:data.canManage?IconButton(tooltip:'Remove rehearsal',icon:const Icon(Icons.delete_outline),onPressed:()=>removeRehearsal(r)):null,
       )),
     ]);
-    return WorkspacePage(children:[
-      WorkspaceHeading(service.name,large:true,subtitle:_date(context,service.date)),
-      const SizedBox(height:14),
-      Wrap(spacing:8,runSpacing:8,children:[
-        _count(context,'Accepted',accepted,Icons.check_circle_outline),
-        _count(context,'Admin confirmed',confirmed,Icons.event_available_outlined),
-        _count(context,'Pending',pending,Icons.hourglass_empty),
-        _count(context,'Declined',declined,Icons.cancel_outlined),
-      ]),
-      const SizedBox(height:12),
-      OutlinedButton.icon(onPressed:() async {
-        await openTeamService(context,teamId,service.id,editable);
-        refresh();
-      },icon:const Icon(Icons.queue_music),label:const Text('Open service setlist')),
-      const SizedBox(height:12),
-      if(data.canManage) Wrap(spacing:8,runSpacing:8,children:[
-        OutlinedButton.icon(onPressed:()=>repeat(data,service),icon:const Icon(Icons.repeat),label:const Text('Repeat weekly')),
-        OutlinedButton.icon(onPressed:()=>saveTemplate(service),icon:const Icon(Icons.copy_all_outlined),label:const Text('Save template')),
-      ]),
-      const SizedBox(height:12),
-      _ReadinessCard(coverage:data.coverage(service.id),canManage:data.canManage,
-        onAdd:()=>editRequirement(data,service),onEdit:(r)=>editRequirement(data,service,r)),
-      const SizedBox(height:20),
-      LayoutBuilder(builder:(context,box)=>box.maxWidth>=820
-        ?Row(crossAxisAlignment:CrossAxisAlignment.start,children:[Expanded(flex:3,child:people),const SizedBox(width:18),Expanded(flex:2,child:rehearsalList)])
-        :Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[people,const SizedBox(height:24),rehearsalList])),
+    return WorkspacePage(children: [
+      WorkspaceHeading(service.name, large: true, subtitle: _date(context, service.date),
+        action: OutlinedButton.icon(
+          onPressed: () async {
+            if (widget.fromSetlist) {
+              Navigator.of(context).pop();
+              return;
+            }
+            await openTeamService(context, teamId, service.id, editable);
+            refresh();
+          },
+          icon: const Icon(Icons.queue_music),
+          label: Text(widget.fromSetlist ? 'Back to setlist' : 'Open setlist'),
+        )),
+      const SizedBox(height: 24),
+      people,
+      const SizedBox(height: 24),
+      LayoutBuilder(builder: (context, box) {
+        final readiness = _ReadinessCard(
+          coverage: data.coverage(service.id), canManage: data.canManage,
+          onAdd: () => editRequirement(data, service),
+          onEdit: (role) => editRequirement(data, service, role),
+        );
+        return box.maxWidth >= 820
+          ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Expanded(flex: 3, child: readiness),
+              const SizedBox(width: 18),
+              Expanded(flex: 2, child: rehearsalList),
+            ])
+          : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              readiness, const SizedBox(height: 20), rehearsalList,
+            ]);
+      }),
+      if (data.canManage) ...[
+        const SizedBox(height: 24),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          OutlinedButton.icon(onPressed: () => repeat(data, service),
+            icon: const Icon(Icons.repeat), label: const Text('Repeat weekly')),
+          OutlinedButton.icon(onPressed: () => saveTemplate(service),
+            icon: const Icon(Icons.copy_all_outlined), label: const Text('Save template')),
+        ]),
+      ],
     ]);
   });
-
-  Widget _count(BuildContext context,String label,int count,IconData icon)=>Container(
-    padding:const EdgeInsets.symmetric(horizontal:14,vertical:12),decoration:BoxDecoration(
-      color:Theme.of(context).colorScheme.surfaceContainerHighest,borderRadius:BorderRadius.circular(12),
-    ),child:Row(mainAxisSize:MainAxisSize.min,children:[
-      Icon(icon),const SizedBox(width:10),Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Text('$count',style:Theme.of(context).textTheme.titleLarge),Text(label),
-      ]),
-    ]),
-  );
-}
-
-class _AssignmentChoice {
-  const _AssignmentChoice(this.userId,this.role,this.confirmNow);
-  final String userId,role;
-  final bool confirmNow;
-}
-
-class _AssignDialog extends StatefulWidget {
-  const _AssignDialog({required this.data,required this.service});
-  final ScheduleData data;
-  final ScheduleService service;
-  @override State<_AssignDialog> createState()=>_AssignDialogState();
-}
-
-class _AssignDialogState extends State<_AssignDialog>{
-  String search='';
-  ScheduleMember? picked;
-  String? role;
-  bool confirmNow=false;
-  @override Widget build(BuildContext context){
-    final data=widget.data;
-    final members=data.members.where((m)=>m.approved&&'${m.name} ${m.username} ${m.instruments.join(' ')}'.toLowerCase().contains(search.trim().toLowerCase())).toList()
-      ..sort((a,b)=>a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    final roles=<String>{...scheduleRoles,...?picked?.instruments}.toList();
-    final selected=picked;
-    final duplicate=selected!=null&&role!=null&&data.alreadyAssigned(widget.service.id,selected.id,role!);
-    final warnings=selected==null?<String>[]:data.assignmentWarnings(widget.service,selected.id);
-    return CueDialog(
-      insetPadding:const EdgeInsets.symmetric(horizontal:12,vertical:16),
-      title:const Text('Invite a musician'), icon: Icons.person_add_alt_1_outlined,
-      content:SizedBox(width:520,child:SingleChildScrollView(child:Column(
-        mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-          TextField(onChanged:(v)=>setState(()=>search=v),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'Find team member')),
-          const SizedBox(height:8),
-          SizedBox(height:190,child:members.isEmpty?const Center(child:Text('No approved matching members.')):
-            ListView.builder(itemCount:members.length,itemBuilder:(context,i){
-              final m=members[i];
-              return ListTile(
-                dense:true,selected:selected?.id==m.id,
-                leading:Icon(selected?.id==m.id?Icons.radio_button_checked:Icons.radio_button_unchecked),
-                title:Text(m.name),subtitle:Text(m.instruments.isEmpty?'No assigned instruments':m.instruments.join(' · ')),
-                onTap:()=>setState((){picked=m;role=m.instruments.isNotEmpty?m.instruments.first:null;}),
-              );
-            })),
-          if(selected!=null) ...[
-            const Divider(),
-            Text(selected.name,style:Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height:6),
-            DropdownButtonFormField<String>(
-              value:role,isExpanded:true,decoration:const InputDecoration(labelText:'Service role'),
-              items:[for(final r in roles) DropdownMenuItem(value:r,child:Text(r,overflow:TextOverflow.ellipsis))],
-              onChanged:(v)=>setState(()=>role=v),
-            ),
-            if(duplicate) const Padding(padding:EdgeInsets.only(top:8),child:Text('This role is already assigned to this member.')),
-            if(warnings.isNotEmpty) ...[
-              const SizedBox(height:10),
-              Container(
-                padding:const EdgeInsets.all(12),
-                decoration:BoxDecoration(color:Theme.of(context).colorScheme.tertiaryContainer,borderRadius:BorderRadius.circular(10)),
-                child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-                  const Text('Possible scheduling conflict',style:TextStyle(fontWeight:FontWeight.w700)),
-                  for(final warning in warnings) Text(warning),
-                  const Text('Service times are not recorded; you may still assign this musician.'),
-                ]),
-              ),
-            ],
-            const SizedBox(height:12),
-            SwitchListTile(
-              contentPadding:EdgeInsets.zero,
-              value:confirmNow,
-              onChanged:(v)=>setState(()=>confirmNow=v),
-              title:const Text('Confirm assignment now'),
-              subtitle:const Text('Skip waiting for a reply. The musician may still accept or decline.'),
-            ),
-          ],
-        ],
-      ))),
-      actions:[
-        TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Cancel')),
-        FilledButton(
-          onPressed:selected==null||role==null||duplicate?null:()=>Navigator.pop(context,_AssignmentChoice(selected.id,role!,confirmNow)),
-          child:Text(confirmNow?'Confirm assignment':'Send invitation'),
-        ),
-      ],
-    );
-  }
 }
 
 class _RehearsalDialog extends StatefulWidget {

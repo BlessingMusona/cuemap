@@ -1,3 +1,4 @@
+import 'section_types.dart';
 import 'package:flutter/material.dart';
 
 import 'live_session.dart';
@@ -39,10 +40,7 @@ class LiveStagePanel extends StatelessWidget {
   final ScrollController scrollController;
   final ScrollController cueStripController;
 
-  String _label(LiveCue cue) {
-    final short = abbreviations[cue.type]?.trim();
-    return short == null || short.isEmpty ? cue.type : short;
-  }
+  String _label(LiveCue cue) => sectionAbbreviation(cue.type, abbreviations);
 
   String _emptyMessage(LiveSong song) => song.available
       ? 'No roadmap cues for this song.'
