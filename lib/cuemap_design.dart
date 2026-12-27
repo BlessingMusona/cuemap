@@ -346,7 +346,7 @@ class WorkspaceTopBar extends StatelessWidget implements PreferredSizeWidget {
   final VoidCallback onAccountSettings, onSignOut, onShare;
 
   @override
-  Size get preferredSize => Size.fromHeight(_integratedHome && !desktop ? 70 : desktop ? 60 : 56);
+  Size get preferredSize => Size.fromHeight(_integratedHome && !desktop ? 60 : desktop ? 60 : 56);
 
   @override
   Widget build(BuildContext context) {
@@ -384,7 +384,7 @@ class WorkspaceTopBar extends StatelessWidget implements PreferredSizeWidget {
           )),
         )),
       ]) : _integratedHome ? Row(children: [
-        if (desktop) WorkspaceGlyph(sectionIcon) else const CueWaveLogo(size: 42),
+        if (desktop) WorkspaceGlyph(sectionIcon) else const CueWaveLogo(size: 34),
         const SizedBox(width: 11),
         Expanded(child: Tooltip(message: 'Switch team', child: InkWell(
           key: const ValueKey('switch-team-portal'),

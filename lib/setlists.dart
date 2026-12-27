@@ -11,6 +11,7 @@ import 'package:printing/printing.dart';
 
 import 'main.dart' show CueMap, defaults, newSong;
 import 'service_plan.dart';
+import 'service_phone_layout.dart';
 import 'cuemap_design.dart';
 import 'service_packet.dart';
 import 'live_session.dart';
@@ -970,7 +971,7 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     }
   }
 
-  Widget _status() {
+  Widget _status({bool compact = false}) {
     final colors = Theme.of(context).colorScheme;
     final String text;
     final IconData icon;
@@ -988,6 +989,29 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     } else {
       text = 'Saved to team'; icon = Icons.cloud_done_outlined; color = colors.primary;
     }
+    if (compact && _saveError == null) {
+      final muted = !_saving && !_dirty && _id != null ? colors.onSurfaceVariant : color;
+      return Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(icon, color: muted, size: 15),
+        const SizedBox(width: 5),
+        Flexible(child: Text(text, style: Theme.of(context).textTheme.labelSmall?.copyWith(color: muted))),
+        if (_working) ...[
+          const SizedBox(width: 6),
+          const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+        ],
+      ]);
+    }
+    if (compact && _saveError != null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+        child: Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          Icon(icon, size: 18, color: color),
+          Text(text, style: TextStyle(color: color, fontWeight: FontWeight.w600)),
+          TextButton(onPressed: _busy ? null : _save, child: const Text('Retry')),
+          TextButton(onPressed: _busy ? null : _copyOrder, child: const Text('Copy order')),
+        ]),
+      );
+    }
     return Container(
       color: colors.surface,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -1004,12 +1028,66 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     );
   }
 
+  bool get _phone => MediaQuery.sizeOf(context).width < 600 &&
+      !WorkspaceShellScope.hasDesktopSidebar(context);
+
+  Future<void> _renameService() async {
+    if (_busy || !widget.editable) return;
+    var value = _name.text;
+    final form = GlobalKey<FormState>();
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => CueDialog(
+        title: const Text('Service name'),
+        icon: Icons.edit_outlined,
+        content: Form(key: form, child: TextFormField(
+          initialValue: value,
+          autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(labelText: 'Service name'),
+          onChanged: (text) => value = text,
+          validator: (text) => text == null || text.trim().isEmpty ? 'Enter a service name' : null,
+          onFieldSubmitted: (text) {
+            if (form.currentState!.validate()) Navigator.pop(ctx, text.trim());
+          },
+        )),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              if (form.currentState!.validate()) Navigator.pop(ctx, value.trim());
+            },
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    );
+    if (result != null && result != _name.text && mounted) {
+      _changed(() => _name.text = result);
+    }
+  }
+
   Widget _serviceHeader() {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final plan = _plan;
     final keys = plan.songIds.map((id) => (_song(id)['key'] ?? '').toString().trim())
         .where((key) => key.isNotEmpty).toSet();
+    if (_phone) {
+      return CompactServiceHeader(
+        name: plan.name.isEmpty ? 'Untitled service' : plan.name,
+        date: MaterialLocalizations.of(context).formatFullDate(_date),
+        summary: [
+          '${plan.songIds.length} ${plan.songIds.length == 1 ? 'song' : 'songs'}',
+          if (keys.isNotEmpty) 'Keys ${keys.join(' · ')}',
+          if (plan.songIds.any((id) => !_library.containsKey(id))) 'Unavailable songs',
+        ].join(' · '),
+        status: _saveError == null ? _status(compact: true) : null,
+        onRename: widget.editable ? _renameService : null,
+        onDate: widget.editable ? _pickDate : null,
+        busy: _busy,
+      );
+    }
     final identity = Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Container(
         width: 62, height: 70,
@@ -1095,12 +1173,7 @@ class _SetlistEditorState extends State<_SetlistEditor> {
   Widget _overview() {
     final theme = Theme.of(context);
     final plan = _plan;
-    return Card(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 16, 14, 8),
-          child: Text('Service tools', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-        ),
+    final tools = <Widget>[
         _tool(Icons.view_agenda_outlined, 'Service flow & run sheet',
           _busy || _id == null || _dirty ? null : _openServiceFlow),
         _tool(Icons.sensors, 'Connected live session',
@@ -1113,6 +1186,25 @@ class _SetlistEditorState extends State<_SetlistEditor> {
         if (widget.editable && _id != null)
           _tool(Icons.copy_all_outlined, 'Duplicate service', _busy || _dirty ? null : _duplicate),
         const SizedBox(height: 8),
+    ];
+    if (_phone) {
+      return Card(
+        clipBehavior: Clip.antiAlias,
+        child: ExpansionTile(
+          key: const PageStorageKey('phone-service-tools'),
+          title: Text('Service tools', style: theme.textTheme.titleMedium),
+          leading: const Icon(Icons.tune_rounded, size: 20),
+          children: tools,
+        ),
+      );
+    }
+    return Card(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 16, 14, 8),
+          child: Text('Service tools', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+        ),
+        ...tools,
       ]),
     );
   }
@@ -1123,6 +1215,28 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     final details = songMetadata(song);
     final colors = Theme.of(context).colorScheme;
     final sections = (song['sections'] as List?)?.length ?? 0;
+    if (_phone) {
+      return Material(
+        key: ValueKey(entry.token),
+        color: colors.surface,
+        child: Column(children: [
+          if (index > 0) const Divider(height: 1, indent: 12, endIndent: 12),
+          CompactServiceSongRow(
+            index: index,
+            title: songTitle(song),
+            metadata: details,
+            sections: unavailable ? 'Unavailable in team library' : '$sections ${sections == 1 ? "section" : "sections"}',
+            editable: widget.editable,
+            busy: _busy,
+            unavailable: unavailable,
+            editKey: ValueKey('edit-roadmap-${entry.token}'),
+            onOpen: () => _openRoadmap(entry.roadmapId),
+            onEdit: () => _openRoadmap(entry.roadmapId, edit: true),
+            onRemove: () => _remove(entry),
+          ),
+        ]),
+      );
+    }
     final info = InkWell(
       onTap: _busy || unavailable ? null : () => _openRoadmap(entry.roadmapId),
       borderRadius: BorderRadius.circular(8),
@@ -1190,6 +1304,33 @@ class _SetlistEditorState extends State<_SetlistEditor> {
 
   Widget _order() {
     final entries = _queue.entries;
+    final list = widget.editable
+        ? ReorderableListView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            buildDefaultDragHandles: false,
+            itemCount: entries.length,
+            onReorder: (from, to) => _changed(() => _queue.reorder(from, to)),
+            itemBuilder: (ctx, i) => _songRow(entries[i], i),
+          )
+        : Column(children: [
+            for (var i = 0; i < entries.length; i++) _songRow(entries[i], i),
+          ]);
+    final actions = Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+      OutlinedButton.icon(
+        key: const ValueKey('service-open-people'),
+        onPressed: _busy || (_id == null && !widget.editable) ? null : _openPeople,
+        icon: const Icon(Icons.groups_outlined, size: 18),
+        label: const Text('People'),
+      ),
+      if (widget.editable)
+        FilledButton.icon(
+          style: _phone ? FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12)) : null,
+          onPressed: _busy ? null : _add,
+          icon: const Icon(Icons.add, size: 18),
+          label: const Text('Add songs'),
+        ),
+    ]);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1200,16 +1341,7 @@ class _SetlistEditorState extends State<_SetlistEditor> {
           runSpacing: 8,
           children: [
             Text('Setlist', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              OutlinedButton.icon(
-                key: const ValueKey('service-open-people'),
-                onPressed: _busy || (_id == null && !widget.editable) ? null : _openPeople,
-                icon: const Icon(Icons.groups_outlined, size: 18),
-                label: const Text('People'),
-              ),
-              if (widget.editable)
-                FilledButton.icon(onPressed: _busy ? null : _add, icon: const Icon(Icons.add), label: const Text('Add songs')),
-            ]),
+            actions,
           ],
         ),
         const SizedBox(height: 10),
@@ -1222,17 +1354,18 @@ class _SetlistEditorState extends State<_SetlistEditor> {
               Text(widget.editable ? 'Add songs from the team library to build this service.' : 'No songs have been added to this service.', textAlign: TextAlign.center),
             ]),
           ))
-        else if (widget.editable)
-          ReorderableListView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            buildDefaultDragHandles: false,
-            itemCount: entries.length,
-            onReorder: (from, to) => _changed(() => _queue.reorder(from, to)),
-            itemBuilder: (ctx, i) => _songRow(entries[i], i),
+        else if (_phone)
+          Material(
+            color: Theme.of(context).colorScheme.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: list,
           )
         else
-          for (var i = 0; i < entries.length; i++) _songRow(entries[i], i),
+          list,
       ],
     );
   }
@@ -1243,7 +1376,7 @@ class _SetlistEditorState extends State<_SetlistEditor> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1400),
         child: ListView(
-          padding: EdgeInsets.fromLTRB(wide ? 24 : 12, 16, wide ? 24 : 12, 28),
+          padding: EdgeInsets.fromLTRB(wide ? 24 : _phone ? 14 : 12, 16, wide ? 24 : _phone ? 14 : 12, 28),
           children: [
             _serviceHeader(),
             const SizedBox(height: 18),
@@ -1269,7 +1402,9 @@ class _SetlistEditorState extends State<_SetlistEditor> {
     final scaffold = Scaffold(
       appBar: AppBar(
         leading: BackButton(onPressed: _leave),
+        toolbarHeight: _phone ? 48 : null,
         title: Text(_id == null ? 'New service' : 'Service plan'),
+        titleTextStyle: _phone ? Theme.of(context).textTheme.titleMedium : null,
         actions: [
           if (widget.editable && (_id == null || _dirty))
             TextButton(
@@ -1280,7 +1415,7 @@ class _SetlistEditorState extends State<_SetlistEditor> {
       ),
       body: Column(
         children: [
-          _status(),
+          if (!_phone || _saveError != null) _status(compact: _phone),
           if (_saveError != null)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
