@@ -320,6 +320,38 @@ class ActiveTeamHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    // Keep the identity and team switch on pushed phone routes without
+    // introducing a second large toolbar above every page.
+    if (MediaQuery.sizeOf(context).width < 600) {
+      return Material(
+        color: colors.surface,
+        child: DecoratedBox(
+          decoration: BoxDecoration(border: Border(bottom: BorderSide(color: colors.outlineVariant))),
+          child: Tooltip(
+            message: 'Switch team',
+            child: InkWell(
+              key: const ValueKey('switch-team-portal'),
+              onTap: blocked ? null : onSwitch,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  child: Row(children: [
+                    Icon(Icons.groups_outlined, size: 17, color: colors.primary),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(team.name,
+                      key: const ValueKey('active-team-name'),
+                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelLarge?.copyWith(color: colors.onSurfaceVariant))),
+                    Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: colors.primary),
+                  ]),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return Material(color: colors.surfaceContainerLow, child: DecoratedBox(
       decoration: BoxDecoration(border: Border(bottom: BorderSide(color: colors.outlineVariant))),
       child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),

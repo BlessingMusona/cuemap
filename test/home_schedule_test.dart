@@ -83,6 +83,11 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('My assignments'), findsOneWidget);
+        if (width < 600) {
+          expect(find.text('My schedule'), findsOneWidget);
+          expect(find.text('Saturday, December 26, 2026'), findsOneWidget);
+          expect(find.text('Manage schedule'), findsNothing);
+        }
         expect(find.text('All services'), findsNothing);
         expect(find.byType(TabBar), findsNothing);
         expect(find.text('Jterm Chapel'), findsOneWidget);

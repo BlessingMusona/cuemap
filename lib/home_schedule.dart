@@ -104,34 +104,44 @@ class HomeSchedule extends StatelessWidget {
     ));
 
     return ColoredBox(
-      color: colors.surface,
+      color: MediaQuery.sizeOf(context).width < 600 && !WorkspaceShellScope.hasDesktopSidebar(context)
+          ? theme.scaffoldBackgroundColor : colors.surface,
       child: LayoutBuilder(builder: (context, box) {
         // Measure the available content area, after the desktop sidebar.
         // Large accessibility text uses the same stacked layout as phones.
         final wide = box.maxWidth >= 760 &&
             MediaQuery.textScalerOf(context).scale(14) <= 19;
+        final phone = box.maxWidth < 600 && !WorkspaceShellScope.hasDesktopSidebar(context);
+        final actions = Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          OutlinedButton.icon(
+            key: const ValueKey('home-calendar'),
+            onPressed: onCalendar,
+            icon: const Icon(Icons.calendar_today_outlined, size: 17),
+            label: const Text('Calendar'),
+          ),
+          TextButton(
+            key: const ValueKey('home-manage-schedule'),
+            onPressed: onMySchedule,
+            child: Text(phone ? 'My schedule' : 'Manage schedule'),
+          ),
+        ]);
         return WorkspacePage(
           maxWidth: 1260,
           physics: const AlwaysScrollableScrollPhysics(),
           children: [
             if (refreshing) const LinearProgressIndicator(),
-            WorkspaceHeading(
-              'My assignments', large: true,
-              action: Wrap(spacing: 8, runSpacing: 8, children: [
-                OutlinedButton.icon(
-                  key: const ValueKey('home-calendar'),
-                  onPressed: onCalendar,
-                  icon: const Icon(Icons.calendar_today_outlined, size: 17),
-                  label: const Text('Calendar'),
-                ),
-                TextButton(
-                  key: const ValueKey('home-manage-schedule'),
-                  onPressed: onMySchedule,
-                  child: const Text('Manage schedule'),
-                ),
-              ]),
-            ),
-            const SizedBox(height: 26),
+            if (phone) ...[
+              Text('My assignments', style: theme.textTheme.headlineMedium),
+              const SizedBox(height: 4),
+              Text(MaterialLocalizations.of(context).formatFullDate(now),
+                style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
+              const SizedBox(height: 10),
+              actions,
+              const SizedBox(height: 20),
+            ] else ...[
+              WorkspaceHeading('My assignments', large: true, action: actions),
+              const SizedBox(height: 26),
+            ],
             if (assignmentsUnavailable)
               _EmptySchedule(
                 message: 'Could not load your assignments.',
@@ -147,9 +157,10 @@ class HomeSchedule extends StatelessWidget {
                   month: month.key,
                   assignments: month.value,
                   wide: wide,
+                  compact: phone,
                   onOpen: onOpenAssignment,
                 ),
-                const SizedBox(height: 26),
+                SizedBox(height: phone ? 20 : 26),
               ],
           ],
         );
@@ -179,12 +190,13 @@ class _MonthAssignments extends StatelessWidget {
     required this.month,
     required this.assignments,
     required this.wide,
+    required this.compact,
     required this.onOpen,
   });
 
   final DateTime month;
   final List<HomeAssignment> assignments;
-  final bool wide;
+  final bool wide, compact;
   final ValueChanged<String> onOpen;
 
   @override
@@ -217,6 +229,7 @@ class _MonthAssignments extends StatelessWidget {
                 key: ValueKey('home-assignment-${assignments[index].assignment.id}'),
                 row: assignments[index],
                 wide: wide,
+                compact: compact,
                 onTap: () => onOpen(assignments[index].service.id),
               ),
             ],
@@ -273,11 +286,11 @@ class _AssignmentTableHeader extends StatelessWidget {
 
 class _AssignmentRow extends StatelessWidget {
   const _AssignmentRow({
-    super.key, required this.row, required this.wide, required this.onTap,
+    super.key, required this.row, required this.wide, required this.compact, required this.onTap,
   });
 
   final HomeAssignment row;
-  final bool wide;
+  final bool wide, compact;
   final VoidCallback onTap;
 
   @override
@@ -302,14 +315,14 @@ class _AssignmentRow extends StatelessWidget {
     final service = Text(row.service.name, style: theme.textTheme.titleMedium);
     final role = Text(row.assignment.role,
       style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant));
-    final status = _AssignmentStatus(assignment: row.assignment);
+    final status = _AssignmentStatus(assignment: row.assignment, compact: compact);
     final trailing = Icon(Icons.chevron_right_rounded, size: 20,
       color: colors.onSurfaceVariant);
     return InkWell(
       onTap: onTap,
       hoverColor: colors.primary.withValues(alpha: .045),
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: wide ? 18 : 14, vertical: 16),
+        padding: EdgeInsets.symmetric(horizontal: wide ? 18 : 14, vertical: compact ? 10 : 16),
         child: wide
           ? _AssignmentColumns(date: dateCell, service: service, role: role,
               status: status, trailing: trailing)
@@ -321,9 +334,18 @@ class _AssignmentRow extends StatelessWidget {
                 children: [
                   service,
                   const SizedBox(height: 3),
-                  role,
-                  const SizedBox(height: 8),
-                  status,
+                  if (compact)
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [role, status],
+                    )
+                  else ...[
+                    role,
+                    const SizedBox(height: 8),
+                    status,
+                  ],
                 ],
               )),
               const SizedBox(width: 7),
@@ -335,8 +357,9 @@ class _AssignmentRow extends StatelessWidget {
 }
 
 class _AssignmentStatus extends StatelessWidget {
-  const _AssignmentStatus({required this.assignment});
+  const _AssignmentStatus({required this.assignment, required this.compact});
   final ScheduleAssignment assignment;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -350,12 +373,10 @@ class _AssignmentStatus extends StatelessWidget {
     final label = assignment.isConfirmed ? 'Confirmed'
       : assignment.status == 'pending' ? 'Awaiting response'
       : scheduleStatus(assignment.status);
-    return Align(
-      alignment: AlignmentDirectional.centerStart,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+    final badge = Container(
+        padding: compact ? EdgeInsets.zero : const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
         decoration: BoxDecoration(
-          color: color.withValues(alpha: .09),
+          color: compact ? Colors.transparent : color.withValues(alpha: .09),
           borderRadius: BorderRadius.circular(6),
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -365,7 +386,10 @@ class _AssignmentStatus extends StatelessWidget {
           Flexible(child: Text(label, style: theme.textTheme.labelMedium?.copyWith(
             color: color, fontWeight: FontWeight.w600))),
         ]),
-      ),
+      );
+    return compact ? badge : Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: badge,
     );
   }
 }
